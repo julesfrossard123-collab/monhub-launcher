@@ -68,7 +68,15 @@ export interface MovieEntry {
   modifiedTs: number;
 }
 
+export interface DetectedBrowser {
+  id: string;
+  name: string;
+  exePath?: string | null;
+  installed: boolean;
+}
+
 export interface AppConfig {
+  browserId: string;
   operaGxPath?: string | null;
   vlcPath?: string | null;
   movieFolders: string[];
@@ -79,11 +87,13 @@ export interface AppConfig {
   hiddenItems?: string[];
   feedbackWebhookUrl?: string | null;
   updateManifestUrl?: string | null;
+  v020SurpriseShown?: boolean;
 }
 
 export interface DetectedTools {
   operaGxPath?: string | null;
   vlcPath?: string | null;
+  browsers?: DetectedBrowser[];
 }
 
 export interface AudioTrackInfo {

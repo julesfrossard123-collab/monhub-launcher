@@ -126,7 +126,11 @@ fn restore_hidden_items() -> Result<AppConfig, String> {
 #[tauri::command]
 fn launch_opera_gx(url: Option<String>) -> Result<(), String> {
     let cfg = config::load_config();
-    opera::launch_opera_gx(url.as_deref(), cfg.opera_gx_path.as_deref())
+    opera::launch_browser(
+        url.as_deref(),
+        &cfg.browser_id,
+        cfg.opera_gx_path.as_deref(),
+    )
 }
 
 #[tauri::command]

@@ -10,6 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "./api";
+import { getBrowserMeta } from "./browsers";
 import { FeedbackModal } from "./components/FeedbackModal";
 import { GamesView } from "./components/GamesView";
 import { MoviesView } from "./components/MoviesView";
@@ -32,6 +33,7 @@ import type {
 const TAB_ORDER: ActiveTab[] = ["games", "opera", "movies", "settings"];
 
 const EMPTY_CONFIG: AppConfig = {
+  browserId: "opera_gx",
   operaGxPath: null,
   vlcPath: null,
   movieFolders: [],
@@ -54,6 +56,7 @@ export function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<UpdateCheckResult | null>(null);
+  const [surpriseCountdown, setSurpriseCountdown] = useState<number | null>(null);
   const [loadingGames, setLoadingGames] = useState(true);
   const [fetchingCovers, setFetchingCovers] = useState(false);
   const [loadingMovies, setLoadingMovies] = useState(false);
@@ -146,6 +149,14 @@ export function App() {
       setAppVersion(version);
       resolveMissingCovers(scannedGames);
 
+      // One-time 20s surprise on first launch of v0.2.0 (persisted immediately so it NEVER repeats)
+      if (version.startsWith("0.2.") && !cfg.v020SurpriseShown) {
+        const markedConfig: AppConfig = { ...cfg, v020SurpriseShown: true };
+        setConfig(markedConfig);
+        api.saveConfig(markedConfig).catch(() => {});
+        setSurpriseCountdown(20);
+      }
+
       // Silent background update check at startup (uses configured URL or default GitHub Releases)
       api
         .checkForUpdates(cfg.updateManifestUrl || undefined)
@@ -168,6 +179,18 @@ export function App() {
   useEffect(() => {
     refreshLibraries();
   }, [refreshLibraries]);
+
+  useEffect(() => {
+    if (surpriseCountdown === null) return;
+    if (surpriseCountdown <= 0) {
+      setSurpriseCountdown(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setSurpriseCountdown((prev) => (prev !== null ? prev - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [surpriseCountdown]);
 
   const handleLaunchGame = async (game: GameEntry) => {
     try {
@@ -260,17 +283,29 @@ export function App() {
     }
   };
 
+  const activeBrowser = getBrowserMeta(config.browserId);
+
   const handleLaunchOpera = useCallback(
     async (url?: string) => {
       try {
         await api.launchOperaGx(url);
-        showToast(url ? "Ouverture dans Opera GX..." : "Lancement d'Opera GX...");
+        showToast(
+          url ? `Ouverture dans ${activeBrowser.shortName}...` : `Lancement de ${activeBrowser.shortName}...`
+        );
       } catch (err) {
         showToast(String(err), true);
       }
     },
-    [showToast]
+    [showToast, activeBrowser.shortName]
   );
+
+  const handleSelectBrowser = async (nextBrowserId: string) => {
+    await handleSaveConfig({
+      ...config,
+      browserId: nextBrowserId,
+      operaGxPath: null,
+    });
+  };
 
   const gamepad = useGamepad({
     onNextTab: () =>
@@ -400,7 +435,7 @@ export function App() {
 
   const headerTitle: Record<ActiveTab, string> = {
     games: "Bibliothèque de Jeux",
-    opera: "Opera GX & Favoris",
+    opera: `${activeBrowser.name} & Favoris`,
     movies: "Médiathèque Films & Captures",
     settings: "Paramètres",
   };
@@ -413,6 +448,7 @@ export function App() {
         gamesCount={games.length}
         moviesCount={movies.length}
         bookmarks={config.operaBookmarks}
+        browserId={config.browserId}
         onLaunchOpera={handleLaunchOpera}
       />
 
@@ -520,6 +556,9 @@ export function App() {
             <OperaView
               bookmarks={config.operaBookmarks}
               searchQuery={searchQuery}
+              browserId={config.browserId}
+              detectedBrowsers={detectedTools.browsers || []}
+              onSelectBrowser={handleSelectBrowser}
               onLaunchOpera={handleLaunchOpera}
               onAddBookmark={handleAddBookmark}
               onRemoveBookmark={handleRemoveBookmark}
@@ -600,11 +639,37 @@ export function App() {
               <kbd className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
                 Y
               </kbd>{" "}
-              Opera GX
+              {activeBrowser.shortName}
             </span>
           </div>
         </footer>
       </div>
+
+      {/* One-time v0.2.0 Update Surprise (auto-closes after 20s, never repeats) */}
+      {surpriseCountdown !== null && (
+        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/95 p-6 backdrop-blur-md">
+          <div className="mb-4 flex w-full max-w-4xl items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="h-5 w-5 text-amber-400" />
+              <h2 className="text-lg font-extrabold text-white">
+                Bienvenue dans la mise à jour v0.2.0 !
+              </h2>
+            </div>
+            <span className="rounded-xl border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold tabular-nums text-amber-300">
+              Fermeture automatique dans {surpriseCountdown}s
+            </span>
+          </div>
+
+          <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
+            <iframe
+              src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&controls=0&rel=0&modestbranding=1"
+              title="Mise à jour v0.2.0"
+              allow="autoplay; encrypted-media; picture-in-picture"
+              className="h-full w-full border-0"
+            />
+          </div>
+        </div>
+      )}
 
       {/* Update Available Confirmation Modal */}
       {pendingUpdate && (

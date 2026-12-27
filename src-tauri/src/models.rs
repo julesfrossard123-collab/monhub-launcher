@@ -69,9 +69,24 @@ pub struct UninstalledGame {
     pub name_resolved: bool,
 }
 
+fn default_browser_id() -> String {
+    "opera_gx".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DetectedBrowser {
+    pub id: String,
+    pub name: String,
+    pub exe_path: Option<String>,
+    pub installed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default = "default_browser_id")]
+    pub browser_id: String,
     pub opera_gx_path: Option<String>,
     pub vlc_path: Option<String>,
     pub movie_folders: Vec<String>,
@@ -91,11 +106,14 @@ pub struct AppConfig {
     pub feedback_webhook_url: Option<String>,
     #[serde(default)]
     pub update_manifest_url: Option<String>,
+    #[serde(default)]
+    pub v020_surprise_shown: bool,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            browser_id: default_browser_id(),
             opera_gx_path: None,
             vlc_path: None,
             movie_folders: Vec::new(),
@@ -127,6 +145,7 @@ impl Default for AppConfig {
             steam_name_cache: HashMap::new(),
             feedback_webhook_url: None,
             update_manifest_url: None,
+            v020_surprise_shown: false,
         }
     }
 }
@@ -136,4 +155,5 @@ impl Default for AppConfig {
 pub struct DetectedTools {
     pub opera_gx_path: Option<String>,
     pub vlc_path: Option<String>,
+    pub browsers: Vec<DetectedBrowser>,
 }

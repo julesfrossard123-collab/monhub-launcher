@@ -1,4 +1,4 @@
-use crate::models::{AppConfig, DetectedTools};
+use crate::models::{AppConfig, DetectedBrowser, DetectedTools};
 use std::fs;
 use std::path::PathBuf;
 use winreg::enums::*;
@@ -112,9 +112,101 @@ pub fn detect_vlc() -> Option<String> {
     None
 }
 
+fn find_first_existing(candidates: Vec<PathBuf>) -> Option<String> {
+    for c in candidates {
+        if c.exists() {
+            return Some(c.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
+fn lookup_app_path(exe_name: &str) -> Option<String> {
+    let sub = format!(
+        "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{}",
+        exe_name
+    );
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        if let Ok(key) = RegKey::predef(root).open_subkey(&sub) {
+            if let Ok(val) = key.get_value::<String, _>("") {
+                let p = PathBuf::from(val.trim_matches('"'));
+                if p.exists() {
+                    return Some(p.to_string_lossy().to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_browser_path(browser_id: &str) -> Option<String> {
+    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+    let pf = std::env::var("ProgramFiles").unwrap_or_default();
+    let pf86 = std::env::var("ProgramFiles(x86)").unwrap_or_default();
+
+    match browser_id {
+        "opera_gx" => detect_opera_gx(),
+        "chrome" => find_first_existing(vec![
+            PathBuf::from(&pf).join("Google\\Chrome\\Application\\chrome.exe"),
+            PathBuf::from(&pf86).join("Google\\Chrome\\Application\\chrome.exe"),
+            PathBuf::from(&local).join("Google\\Chrome\\Application\\chrome.exe"),
+        ])
+        .or_else(|| lookup_app_path("chrome.exe")),
+        "firefox" => find_first_existing(vec![
+            PathBuf::from(&pf).join("Mozilla Firefox\\firefox.exe"),
+            PathBuf::from(&pf86).join("Mozilla Firefox\\firefox.exe"),
+        ])
+        .or_else(|| lookup_app_path("firefox.exe")),
+        "brave" => find_first_existing(vec![
+            PathBuf::from(&pf).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+            PathBuf::from(&pf86).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+            PathBuf::from(&local).join("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+        ])
+        .or_else(|| lookup_app_path("brave.exe")),
+        "edge" => find_first_existing(vec![
+            PathBuf::from(&pf86).join("Microsoft\\Edge\\Application\\msedge.exe"),
+            PathBuf::from(&pf).join("Microsoft\\Edge\\Application\\msedge.exe"),
+        ])
+        .or_else(|| lookup_app_path("msedge.exe")),
+        "opera" => find_first_existing(vec![
+            PathBuf::from(&local).join("Programs\\Opera\\opera.exe"),
+            PathBuf::from(&pf).join("Opera\\opera.exe"),
+        ]),
+        "vivaldi" => find_first_existing(vec![
+            PathBuf::from(&local).join("Vivaldi\\Application\\vivaldi.exe"),
+            PathBuf::from(&pf).join("Vivaldi\\Application\\vivaldi.exe"),
+        ]),
+        _ => None,
+    }
+}
+
+pub fn detect_all_browsers() -> Vec<DetectedBrowser> {
+    let list = [
+        ("opera_gx", "Opera GX"),
+        ("chrome", "Google Chrome"),
+        ("firefox", "Mozilla Firefox"),
+        ("brave", "Brave"),
+        ("edge", "Microsoft Edge"),
+        ("opera", "Opera"),
+        ("vivaldi", "Vivaldi"),
+    ];
+    list.iter()
+        .map(|(id, name)| {
+            let path = detect_browser_path(id);
+            DetectedBrowser {
+                id: id.to_string(),
+                name: name.to_string(),
+                installed: path.is_some(),
+                exe_path: path,
+            }
+        })
+        .collect()
+}
+
 pub fn detect_tools() -> DetectedTools {
     DetectedTools {
         opera_gx_path: detect_opera_gx(),
         vlc_path: detect_vlc(),
+        browsers: detect_all_browsers(),
     }
 }

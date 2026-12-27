@@ -6,6 +6,7 @@ import {
   Settings,
   Sparkles,
 } from "lucide-react";
+import { getBrowserMeta } from "../browsers";
 import type { ActiveTab, OperaBookmark } from "../types";
 
 interface SidebarProps {
@@ -14,6 +15,7 @@ interface SidebarProps {
   gamesCount: number;
   moviesCount: number;
   bookmarks: OperaBookmark[];
+  browserId: string;
   onLaunchOpera: (url?: string) => void;
 }
 
@@ -23,8 +25,11 @@ export function Sidebar({
   gamesCount,
   moviesCount,
   bookmarks,
+  browserId,
   onLaunchOpera,
 }: SidebarProps) {
+  const browser = getBrowserMeta(browserId);
+
   const navItems: {
     id: ActiveTab;
     label: string;
@@ -32,7 +37,7 @@ export function Sidebar({
     badge?: number;
   }[] = [
     { id: "games", label: "Jeux", icon: Gamepad2, badge: gamesCount },
-    { id: "opera", label: "Opera GX", icon: Compass, badge: bookmarks.length },
+    { id: "opera", label: browser.shortName, icon: Compass, badge: bookmarks.length },
     { id: "movies", label: "Films & Vidéos", icon: Film, badge: moviesCount },
     { id: "settings", label: "Paramètres", icon: Settings },
   ];
@@ -91,21 +96,23 @@ export function Sidebar({
         })}
       </nav>
 
-      {/* Opera GX Quick Access Dock */}
-      <div className="m-3 rounded-2xl border border-rose-500/20 bg-gradient-to-b from-rose-500/10 to-slate-900/60 p-3.5">
+      {/* Browser Quick Access Dock */}
+      <div
+        className={`m-3 rounded-2xl border bg-gradient-to-b p-3.5 ${browser.dockBorder} ${browser.dockBg}`}
+      >
         <div className="mb-2.5 flex items-center justify-between">
-          <span className="text-xs font-semibold uppercase tracking-wider text-rose-300">
-            Accès Opera GX
+          <span className={`text-xs font-semibold uppercase tracking-wider ${browser.dockText}`}>
+            Accès {browser.shortName}
           </span>
-          <span className="h-2 w-2 rounded-full bg-rose-500 shadow-[0_0_8px_#f43f5e]" />
+          <span className={`h-2 w-2 rounded-full ${browser.accentDot}`} />
         </div>
 
         <button
           onClick={() => onLaunchOpera()}
-          className="flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-600 to-pink-600 px-3 py-2 text-xs font-semibold text-white shadow-lg shadow-rose-600/25 transition hover:brightness-110 active:scale-[0.98]"
+          className={`flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r px-3 py-2 text-xs font-semibold text-white shadow-lg transition hover:brightness-110 active:scale-[0.98] ${browser.buttonBg}`}
         >
           <Compass className="h-3.5 w-3.5" />
-          Ouvrir Opera GX
+          Ouvrir {browser.shortName}
         </button>
 
         {bookmarks.length > 0 && (
