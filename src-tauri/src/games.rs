@@ -1,5 +1,5 @@
 use crate::config::{load_config, save_config};
-use crate::models::{AppConfig, GameEntry, UninstalledGame};
+use crate::models::{AppConfig, GameEntry, SteamInstallProgress, UninstalledGame};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::windows::process::CommandExt;
@@ -429,6 +429,7 @@ fn scan_steam_games() -> Vec<GameEntry> {
             let mut app_id = None;
             let mut name = None;
             let mut installdir = None;
+            let mut state_flags: u64 = 0;
 
             for line in content.lines() {
                 if app_id.is_none() {
@@ -440,6 +441,17 @@ fn scan_steam_games() -> Vec<GameEntry> {
                 if installdir.is_none() {
                     installdir = extract_vdf_value(line, "installdir");
                 }
+                if state_flags == 0 {
+                    if let Some(sf) = extract_vdf_value(line, "StateFlags") {
+                        state_flags = sf.parse::<u64>().unwrap_or(0);
+                    }
+                }
+            }
+
+            // Only count Steam apps that have the official StateFullyInstalled bit (0x04)!
+            // Skips uninstalled (1), canceled (514), or incomplete first-time downloads (1026/1034).
+            if (state_flags & 4) == 0 {
+                continue;
             }
 
             if let (Some(id), Some(game_name)) = (app_id, name) {
@@ -1775,6 +1787,61 @@ pub fn scan_uninstalled_games(config: &AppConfig) -> Vec<UninstalledGame> {
 
     let playtimes = read_steam_playtimes(&steam_root);
     let mut candidate_ids: HashSet<String> = playtimes.keys().cloned().collect();
+    let mut manifest_uninstalled_names: HashMap<String, String> = HashMap::new();
+
+    // Include any leftover/uninstalled or partially-downloading appmanifest_*.acf (StateFlags & 4 == 0)
+    let mut libraries: Vec<PathBuf> = vec![steam_root.clone()];
+    let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
+    if let Ok(content) = fs::read_to_string(&vdf_path) {
+        for line in content.lines() {
+            if let Some(path_str) = extract_vdf_value(line, "path") {
+                let lib = PathBuf::from(path_str);
+                if lib.exists() && !libraries.iter().any(|l| l == &lib) {
+                    libraries.push(lib);
+                }
+            }
+        }
+    }
+    for lib in libraries {
+        let Ok(entries) = fs::read_dir(lib.join("steamapps")) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if !fname.starts_with("appmanifest_") || !fname.ends_with(".acf") {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let mut aid = None;
+            let mut aname = None;
+            let mut sf: u64 = 0;
+            for line in content.lines() {
+                if aid.is_none() {
+                    aid = extract_vdf_value(line, "appid");
+                }
+                if aname.is_none() {
+                    aname = extract_vdf_value(line, "name");
+                }
+                if sf == 0 {
+                    if let Some(v) = extract_vdf_value(line, "StateFlags") {
+                        sf = v.parse::<u64>().unwrap_or(0);
+                    }
+                }
+            }
+            if (sf & 4) == 0 {
+                if let Some(id) = aid {
+                    candidate_ids.insert(id.clone());
+                    if let Some(nm) = aname {
+                        if !nm.trim().is_empty() {
+                            manifest_uninstalled_names.insert(id, nm);
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Also include apps present in librarycache that have a vertical cover
     let cache_dir = steam_root.join("appcache").join("librarycache");
@@ -1802,7 +1869,11 @@ pub fn scan_uninstalled_games(config: &AppConfig) -> Vec<UninstalledGame> {
             continue;
         }
 
-        let cached_name = config.steam_name_cache.get(&app_id).cloned();
+        let cached_name = config
+            .steam_name_cache
+            .get(&app_id)
+            .cloned()
+            .or_else(|| manifest_uninstalled_names.get(&app_id).cloned());
         let name_resolved = cached_name.is_some();
         let name = cached_name.unwrap_or_else(|| format!("Steam #{}", app_id));
 
@@ -1908,4 +1979,680 @@ pub fn launch_game(launch_target: &str, launch_type: &str) -> Result<(), String>
             .map_err(|e| format!("Impossible de lancer {} : {}", launch_target, e))?;
         Ok(())
     }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WinIoCounters {
+    read_operation_count: u64,
+    write_operation_count: u64,
+    other_operation_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct WinProcessEntry32W {
+    dw_size: u32,
+    cnt_usage: u32,
+    th32_process_id: u32,
+    th32_default_heap_id: usize,
+    th32_module_id: u32,
+    cnt_threads: u32,
+    th32_parent_process_id: u32,
+    pc_pri_class_base: i32,
+    dw_flags: u32,
+    sz_exe_file: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
+    fn Process32FirstW(h_snapshot: isize, lppe: *mut WinProcessEntry32W) -> i32;
+    fn Process32NextW(h_snapshot: isize, lppe: *mut WinProcessEntry32W) -> i32;
+    fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
+    fn GetProcessIoCounters(h_process: isize, lp_io_counters: *mut WinIoCounters) -> i32;
+    fn CloseHandle(h_object: isize) -> i32;
+}
+
+/// Queries live Windows kernel I/O WriteTransferCount of `steam.exe` (updates every millisecond
+/// as Steam writes downloaded chunks to disk, even when appmanifest_<id>.acf hasn't flushed yet!).
+fn get_steam_process_write_bytes() -> Option<u64> {
+    const TH32CS_SNAPPROCESS: u32 = 0x00000002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return None;
+        }
+
+        let mut entry: WinProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<WinProcessEntry32W>() as u32;
+
+        let mut total_written: u64 = 0;
+        let mut found_any = false;
+
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let nul_pos = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe_name = String::from_utf16_lossy(&entry.sz_exe_file[..nul_pos]);
+                if exe_name.eq_ignore_ascii_case("steam.exe") {
+                    let h_proc =
+                        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, entry.th32_process_id);
+                    if h_proc != 0 && h_proc != INVALID_HANDLE_VALUE {
+                        let mut counters = WinIoCounters::default();
+                        if GetProcessIoCounters(h_proc, &mut counters) != 0 {
+                            total_written = total_written.saturating_add(counters.write_transfer_count);
+                            found_any = true;
+                        }
+                        CloseHandle(h_proc);
+                    }
+                }
+
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+
+        CloseHandle(snap);
+        if found_any {
+            Some(total_written)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+struct SteamContentLogState {
+    seen_for_app: bool,
+    is_actively_downloading: bool,
+    is_preallocating: bool,
+    is_paused: bool,
+    phase: String, // "downloading" | "staging"
+    downloaded: u64,
+    to_download: u64,
+    staged: u64,
+    to_stage: u64,
+    stats_bytes_after_start: u64,
+}
+
+fn parse_pair_slash(segment: &str) -> Option<(u64, u64)> {
+    let token = segment
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .next()?
+        .trim();
+    let (a, b) = token.split_once('/')?;
+    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+}
+
+/// Reads the tail of Steam's live `logs/content_log.txt` (last 160 KB) to know instantly
+/// whether THIS specific appId is currently downloading, staging, preallocating, or paused.
+fn parse_steam_content_log(steam_root: &Path, app_id: &str) -> SteamContentLogState {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut state = SteamContentLogState {
+        phase: "downloading".to_string(),
+        ..Default::default()
+    };
+
+    let log_path = steam_root.join("logs").join("content_log.txt");
+    let Ok(mut file) = fs::File::open(&log_path) else {
+        return state;
+    };
+    let Ok(meta) = file.metadata() else {
+        return state;
+    };
+    let len = meta.len();
+    let tail_size: u64 = 163_840; // 160 KB tail is plenty for live updates and parses in <0.5ms
+    let start_pos = len.saturating_sub(tail_size);
+    if file.seek(SeekFrom::Start(start_pos)).is_err() {
+        return state;
+    }
+    let mut buf = Vec::with_capacity((len - start_pos) as usize);
+    if file.read_to_end(&mut buf).is_err() {
+        return state;
+    }
+    let text = String::from_utf8_lossy(&buf);
+
+    let app_prefix = format!("AppID {} ", app_id);
+    let mut current_running_app: Option<String> = None;
+
+    for line in text.lines() {
+        // Strip leading "[YYYY-MM-DD HH:MM:SS] " timestamp
+        let body = match line.find("] ") {
+            Some(idx) => &line[idx + 2..],
+            None => line,
+        };
+
+        if let Some(rest) = body.strip_prefix("AppID ") {
+            let line_app = rest.split_whitespace().next().unwrap_or("");
+            if rest.contains("update started :") {
+                current_running_app = Some(line_app.to_string());
+                if line_app == app_id {
+                    state.seen_for_app = true;
+                    state.stats_bytes_after_start = 0;
+                    state.is_paused = false;
+                    if let Some(dl_pos) = rest.find("download ") {
+                        if let Some((d, dt)) = parse_pair_slash(&rest[dl_pos + 9..]) {
+                            state.downloaded = d;
+                            state.to_download = dt;
+                        }
+                    }
+                    if let Some(st_pos) = rest.find("stage ") {
+                        if let Some((s, st)) = parse_pair_slash(&rest[st_pos + 6..]) {
+                            state.staged = s;
+                            state.to_stage = st;
+                        }
+                    }
+                }
+            }
+        }
+
+        if body.starts_with(&app_prefix) {
+            state.seen_for_app = true;
+            if let Some(idx) = body.find("App update changed :") {
+                let flags = body[idx + 20..].trim();
+                let stopping = flags.contains("Stopping");
+                if !stopping && (flags.contains("Downloading") || flags.contains("Staging")) {
+                    state.is_actively_downloading = true;
+                    state.is_preallocating = false;
+                    state.is_paused = false;
+                    current_running_app = Some(app_id.to_string());
+                    state.phase = if flags.contains("Downloading") {
+                        "downloading".to_string()
+                    } else {
+                        "staging".to_string()
+                    };
+                } else if !stopping
+                    && (flags.contains("Preallocating")
+                        || flags.contains("Reconfiguring")
+                        || flags.contains("Verifying")
+                        || flags.contains("Committing"))
+                {
+                    state.is_actively_downloading = false;
+                    state.is_preallocating = true;
+                    state.is_paused = false;
+                } else if flags == "None" || stopping {
+                    state.is_actively_downloading = false;
+                    state.is_preallocating = false;
+                }
+            } else if body.contains("finished uninstall")
+                || body.contains("state changed : Uninstalled")
+            {
+                state.is_actively_downloading = false;
+                state.is_preallocating = false;
+                state.is_paused = false;
+                state.downloaded = 0;
+                state.to_download = 0;
+                state.staged = 0;
+                state.to_stage = 0;
+                state.stats_bytes_after_start = 0;
+            } else if body.contains("update canceled")
+                || body.contains("(Suspended)")
+                || body.contains("result Suspended")
+            {
+                state.is_actively_downloading = false;
+                state.is_preallocating = false;
+                state.is_paused = true;
+            } else if body.contains("Fully Installed") {
+                state.is_actively_downloading = false;
+                state.is_preallocating = false;
+                state.is_paused = false;
+            }
+        } else if let Some(rest) = body.strip_prefix("stats: (Invalid, 0) : ") {
+            if state.is_actively_downloading && current_running_app.as_deref() == Some(app_id) {
+                if let Some(bytes_str) = rest.split_whitespace().next() {
+                    if let Ok(b) = bytes_str.parse::<u64>() {
+                        state.stats_bytes_after_start =
+                            state.stats_bytes_after_start.saturating_add(b);
+                    }
+                }
+            }
+        }
+    }
+
+    state
+}
+
+struct SteamLiveTracker {
+    anchor_downloaded: u64,
+    anchor_auth_checkpoint: u64,
+    anchor_steam_write: u64,
+    last_reported_downloaded: u64,
+    prev_steam_write: u64,
+    prev_sample_time: std::time::Instant,
+    smoothed_speed_bps: f64,
+    was_actively_downloading: bool,
+}
+
+static STEAM_LIVE_TRACKERS: std::sync::OnceLock<Mutex<HashMap<String, SteamLiveTracker>>> =
+    std::sync::OnceLock::new();
+
+/// Reads real-time Steam download / staging / installation progress by fusing:
+/// 1. `appmanifest_<appid>.acf` (authoritative checkpoints & StateFlags == 4 completion)
+/// 2. `logs/content_log.txt` (instantaneous Downloading / Staging / Paused state & 30s stats)
+/// 3. Live `steam.exe` Win32 `GetProcessIoCounters` WriteTransferCount (millisecond-fresh bytes written!)
+pub fn get_steam_install_progress(app_id: &str) -> SteamInstallProgress {
+    let default_res = SteamInstallProgress {
+        app_id: app_id.to_string(),
+        status: "not_installed".to_string(),
+        percent: 0.0,
+        bytes_downloaded: 0,
+        bytes_total: 0,
+        speed_bytes_per_sec: 0,
+    };
+
+    let Some(steam_root) = find_steam_root() else {
+        return default_res;
+    };
+
+    let mut libraries: Vec<PathBuf> = vec![steam_root.clone()];
+    let vdf_path = steam_root.join("steamapps").join("libraryfolders.vdf");
+    if let Ok(content) = fs::read_to_string(&vdf_path) {
+        for line in content.lines() {
+            if let Some(p) = extract_vdf_value(line, "path") {
+                let pb = PathBuf::from(p);
+                if pb.exists() && !libraries.iter().any(|l| l.eq(&pb)) {
+                    libraries.push(pb);
+                }
+            }
+        }
+    }
+
+    let manifest_name = format!("appmanifest_{}.acf", app_id);
+    let mut found_content: Option<String> = None;
+    for lib in libraries {
+        let mpath = lib.join("steamapps").join(&manifest_name);
+        if mpath.exists() {
+            if let Ok(c) = fs::read_to_string(&mpath) {
+                found_content = Some(c);
+                break;
+            }
+        }
+    }
+
+    let log_state = parse_steam_content_log(&steam_root, app_id);
+
+    let mut state_flags: u64 = 0;
+    let mut manifest_to_dl: u64 = 0;
+    let mut manifest_dl: u64 = 0;
+    let mut manifest_to_stage: u64 = 0;
+    let mut manifest_staged: u64 = 0;
+    let mut size_on_disk: u64 = 0;
+
+    let has_manifest = found_content.is_some();
+
+    if let Some(content) = found_content {
+        for line in content.lines() {
+            if let Some(v) = extract_vdf_value(line, "StateFlags") {
+                state_flags = v.parse().unwrap_or(0);
+            } else if let Some(v) = extract_vdf_value(line, "BytesToDownload") {
+                manifest_to_dl = v.parse().unwrap_or(0);
+            } else if let Some(v) = extract_vdf_value(line, "BytesDownloaded") {
+                manifest_dl = v.parse().unwrap_or(0);
+            } else if let Some(v) = extract_vdf_value(line, "BytesToStage") {
+                manifest_to_stage = v.parse().unwrap_or(0);
+            } else if let Some(v) = extract_vdf_value(line, "BytesStaged") {
+                manifest_staged = v.parse().unwrap_or(0);
+            } else if let Some(v) = extract_vdf_value(line, "SizeOnDisk") {
+                size_on_disk = v.parse().unwrap_or(0);
+            }
+        }
+    } else if !log_state.is_actively_downloading && !log_state.is_preallocating {
+        return default_res;
+    }
+
+    let _ = has_manifest;
+
+    let trackers_mutex = STEAM_LIVE_TRACKERS.get_or_init(|| Mutex::new(HashMap::new()));
+
+    // StateFlags == 1 means Steam explicitly marked this manifest as Uninstalled!
+    if state_flags == 1 && !log_state.is_actively_downloading && !log_state.is_preallocating {
+        if let Ok(mut map) = trackers_mutex.lock() {
+            map.remove(app_id);
+        }
+        return default_res;
+    }
+
+    // StateFlags == 4 (or bit 4 with no remaining bytes) means 100% fully installed!
+    if (state_flags & 4) != 0 && (manifest_to_dl == 0 || manifest_dl >= manifest_to_dl) {
+        if let Ok(mut map) = trackers_mutex.lock() {
+            map.remove(app_id);
+        }
+        let total = if size_on_disk > 0 {
+            size_on_disk
+        } else {
+            manifest_to_dl.max(manifest_to_stage)
+        };
+        return SteamInstallProgress {
+            app_id: app_id.to_string(),
+            status: "installed".to_string(),
+            percent: 100.0,
+            bytes_downloaded: total,
+            bytes_total: total,
+            speed_bytes_per_sec: 0,
+        };
+    }
+
+    let total_dl = if manifest_to_dl > 0 {
+        manifest_to_dl
+    } else {
+        log_state.to_download
+    };
+    let total_stage = if manifest_to_stage > 0 {
+        manifest_to_stage
+    } else {
+        log_state.to_stage
+    };
+    let auth_dl = manifest_dl.max(log_state.downloaded);
+    let auth_staged = manifest_staged.max(log_state.staged);
+
+    // If neither manifest nor content_log shows any active/pending install, it's not installed
+    if state_flags == 0 && total_dl == 0 && total_stage == 0 && !log_state.is_actively_downloading && !log_state.is_preallocating {
+        return default_res;
+    }
+
+    let is_active_now = if log_state.seen_for_app {
+        log_state.is_actively_downloading
+    } else {
+        // Fallback if log scrolled past: StateFlags bit 0x100 (256) = UpdateRunning
+        (state_flags & 256) != 0
+    };
+
+    if is_active_now {
+        let cur_write = get_steam_process_write_bytes().unwrap_or(0);
+        let now = std::time::Instant::now();
+        let target_total = if total_dl > 0 { total_dl } else { total_stage };
+        let ratio = if total_stage > 0 && total_dl > 0 {
+            (total_dl as f64 / total_stage as f64).clamp(0.35, 1.0)
+        } else {
+            1.0
+        };
+
+        let (live_dl, speed_bps) = if let Ok(mut map) = trackers_mutex.lock() {
+            let entry = map.entry(app_id.to_string()).or_insert_with(|| {
+                let init_base = auth_dl
+                    .max(log_state.downloaded.saturating_add(log_state.stats_bytes_after_start));
+                SteamLiveTracker {
+                    anchor_downloaded: init_base,
+                    anchor_auth_checkpoint: auth_dl,
+                    anchor_steam_write: cur_write,
+                    last_reported_downloaded: init_base,
+                    prev_steam_write: cur_write,
+                    prev_sample_time: now,
+                    smoothed_speed_bps: 0.0,
+                    was_actively_downloading: true,
+                }
+            });
+
+            if !entry.was_actively_downloading {
+                // Resumed from pause -> re-anchor cleanly at exact Steam checkpoint!
+                entry.anchor_downloaded = auth_dl;
+                entry.anchor_auth_checkpoint = auth_dl;
+                entry.anchor_steam_write = cur_write;
+                entry.last_reported_downloaded = auth_dl;
+                entry.prev_steam_write = cur_write;
+                entry.prev_sample_time = now;
+                entry.smoothed_speed_bps = 0.0;
+                entry.was_actively_downloading = true;
+            } else if auth_dl > entry.anchor_auth_checkpoint {
+                // Steam flushed a fresh authoritative checkpoint -> re-anchor to stay 100% calibrated!
+                entry.anchor_downloaded = auth_dl;
+                entry.anchor_auth_checkpoint = auth_dl;
+                entry.anchor_steam_write = cur_write;
+            }
+
+            // Compute live speed (Mo/s) from rolling steam.exe disk write delta
+            let elapsed = now.duration_since(entry.prev_sample_time).as_secs_f64();
+            if elapsed >= 0.25 {
+                let sample_write_delta = cur_write.saturating_sub(entry.prev_steam_write);
+                let inst_bps = (sample_write_delta as f64 * ratio) / elapsed;
+                entry.smoothed_speed_bps = if entry.smoothed_speed_bps <= 1.0 {
+                    inst_bps
+                } else {
+                    entry.smoothed_speed_bps * 0.55 + inst_bps * 0.45
+                };
+                entry.prev_steam_write = cur_write;
+                entry.prev_sample_time = now;
+            }
+
+            let delta_write = cur_write.saturating_sub(entry.anchor_steam_write);
+            let from_io = entry
+                .anchor_downloaded
+                .saturating_add((delta_write as f64 * ratio) as u64);
+            let from_log_stats = log_state
+                .downloaded
+                .saturating_add(log_state.stats_bytes_after_start);
+            let mut combined = from_io.max(from_log_stats).max(entry.last_reported_downloaded);
+            if target_total > 0 {
+                combined = combined.min(target_total.saturating_sub(1));
+            }
+            entry.last_reported_downloaded = combined;
+            (combined, entry.smoothed_speed_bps.max(0.0) as u64)
+        } else {
+            (auth_dl, 0)
+        };
+
+        let pct = if target_total > 0 {
+            ((live_dl as f64 / target_total as f64) * 100.0).clamp(0.1, 99.6)
+        } else {
+            1.0
+        };
+
+        return SteamInstallProgress {
+            app_id: app_id.to_string(),
+            status: log_state.phase,
+            percent: pct,
+            bytes_downloaded: live_dl,
+            bytes_total: target_total,
+            speed_bytes_per_sec: speed_bps,
+        };
+    }
+
+    // Preallocating / verifying / reconfiguring right before chunks start arriving
+    if log_state.is_preallocating {
+        let target_total = if total_dl > 0 { total_dl } else { total_stage };
+        let pct = if target_total > 0 {
+            ((auth_dl as f64 / target_total as f64) * 100.0).clamp(0.2, 99.5)
+        } else {
+            0.5
+        };
+        return SteamInstallProgress {
+            app_id: app_id.to_string(),
+            status: "downloading".to_string(),
+            percent: pct,
+            bytes_downloaded: auth_dl,
+            bytes_total: target_total,
+            speed_bytes_per_sec: 0,
+        };
+    }
+
+    // Paused / Suspended / Queued -> sync tracker to exact flushed appmanifest value!
+    let target_total = if total_dl > 0 { total_dl } else { total_stage };
+    let current_done = if total_dl > 0 { auth_dl } else { auth_staged };
+    if let Ok(mut map) = trackers_mutex.lock() {
+        if let Some(entry) = map.get_mut(app_id) {
+            entry.was_actively_downloading = false;
+            entry.smoothed_speed_bps = 0.0;
+            entry.anchor_downloaded = current_done;
+            entry.anchor_auth_checkpoint = current_done;
+            entry.last_reported_downloaded = current_done;
+        }
+    }
+
+    let pct = if target_total > 0 {
+        ((current_done as f64 / target_total as f64) * 100.0).clamp(0.0, 99.6)
+    } else {
+        0.0
+    };
+
+    SteamInstallProgress {
+        app_id: app_id.to_string(),
+        status: "paused".to_string(),
+        percent: pct,
+        bytes_downloaded: current_done,
+        bytes_total: target_total,
+        speed_bytes_per_sec: 0,
+    }
+}
+
+fn find_registry_uninstall_string(name: &str, install_dir: Option<&str>) -> Option<String> {
+    let target_name = name.trim().to_lowercase();
+    let target_dir = install_dir
+        .map(|d| d.trim().trim_end_matches(&['\\', '/'][..]).to_lowercase())
+        .filter(|d| !d.is_empty());
+
+    let hives: &[(winreg::HKEY, &str)] = &[
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_CURRENT_USER, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+    ];
+
+    for (hive, sub) in hives {
+        let Ok(root) = RegKey::predef(*hive).open_subkey(sub) else {
+            continue;
+        };
+        for key_name in root.enum_keys().flatten() {
+            let Ok(k) = root.open_subkey(&key_name) else {
+                continue;
+            };
+            let Ok(uninstall_str) = k.get_value::<String, _>("UninstallString") else {
+                continue;
+            };
+            if uninstall_str.trim().is_empty() {
+                continue;
+            }
+            if let Some(ref td) = target_dir {
+                if let Ok(loc) = k.get_value::<String, _>("InstallLocation") {
+                    let clean_loc = loc.trim().trim_end_matches(&['\\', '/'][..]).to_lowercase();
+                    if !clean_loc.is_empty() && clean_loc == *td {
+                        return Some(uninstall_str);
+                    }
+                }
+            }
+            if let Ok(disp) = k.get_value::<String, _>("DisplayName") {
+                if disp.trim().to_lowercase() == target_name {
+                    return Some(uninstall_str);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn run_uninstall_command(cmd_str: &str) -> Result<(), String> {
+    Command::new("cmd")
+        .args(["/C", cmd_str])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Impossible de lancer la désinstallation : {}", e))?;
+    Ok(())
+}
+
+/// Triggers the official platform / Windows uninstaller for an installed game.
+pub fn uninstall_game(
+    game_id: &str,
+    platform: &str,
+    name: &str,
+    launch_target: &str,
+    install_dir: Option<&str>,
+) -> Result<String, String> {
+    // 1. Steam: native official steam://uninstall/<appid> dialog
+    if platform == "steam" {
+        let app_id = game_id
+            .strip_prefix("steam-")
+            .or_else(|| launch_target.strip_prefix("steam://rungameid/"))
+            .unwrap_or("")
+            .trim();
+        if !app_id.is_empty() && app_id.chars().all(|c| c.is_ascii_digit()) {
+            let uri = format!("steam://uninstall/{}", app_id);
+            Command::new("cmd")
+                .args(["/C", "start", "", &uri])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .map_err(|e| format!("Impossible d'ouvrir Steam : {}", e))?;
+            return Ok(format!("Fenêtre de désinstallation Steam ouverte pour {}", name));
+        }
+    }
+
+    // 2. Ubisoft Connect: official Uplay Install <id> UninstallString in registry
+    if platform == "ubisoft" {
+        if let Some(ubi_id) = game_id.strip_prefix("ubisoft-") {
+            let reg_path = format!(
+                "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Uplay Install {}",
+                ubi_id
+            );
+            if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(&reg_path) {
+                if let Ok(ustr) = k.get_value::<String, _>("UninstallString") {
+                    if !ustr.trim().is_empty() {
+                        run_uninstall_command(&ustr)?;
+                        return Ok(format!("Désinstalleur Ubisoft lancé pour {}", name));
+                    }
+                }
+            }
+            let uri = format!("uplay://uninstall/{}", ubi_id);
+            let _ = Command::new("cmd")
+                .args(["/C", "start", "", &uri])
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn();
+            return Ok(format!("Ubisoft Connect ouvert pour désinstaller {}", name));
+        }
+    }
+
+    // 3. Windows Registry official UninstallString (Battle.net, GOG, installers, etc.)
+    if let Some(ustr) = find_registry_uninstall_string(name, install_dir) {
+        run_uninstall_command(&ustr)?;
+        return Ok(format!("Désinstalleur lancé pour {}", name));
+    }
+
+    // 4. Local uninstaller executable inside the game's folder (unins000.exe / uninstall.exe)
+    if let Some(dir) = install_dir {
+        let dir_path = Path::new(dir);
+        if let Ok(entries) = fs::read_dir(dir_path) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_file() {
+                    let fname = p
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_lowercase())
+                        .unwrap_or_default();
+                    if fname.ends_with(".exe")
+                        && (fname.starts_with("unins") || fname.contains("uninstall"))
+                    {
+                        Command::new(&p)
+                            .current_dir(dir_path)
+                            .spawn()
+                            .map_err(|e| format!("Impossible de lancer {} : {}", fname, e))?;
+                        return Ok(format!("Désinstalleur local lancé pour {}", name));
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Epic Games: open Epic library directly so user can click Uninstall in 1 click
+    if platform == "epic" {
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", "com.epicgames.launcher://store/library"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+        return Ok(format!("Bibliothèque Epic Games ouverte pour désinstaller {}", name));
+    }
+
+    // 6. Xbox / Microsoft Store / Windows fallback: open Windows Installed Apps settings
+    Command::new("cmd")
+        .args(["/C", "start", "", "ms-settings:appsfeatures"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Impossible d'ouvrir les paramètres Applications Windows : {}", e))?;
+    Ok(format!("Paramètres Applications Windows ouverts pour désinstaller {}", name))
 }

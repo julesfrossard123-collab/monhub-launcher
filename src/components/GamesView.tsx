@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
   ArrowDownAZ,
   Calendar,
   Clock,
+  Dices,
   Disc3,
   Eye,
   EyeOff,
@@ -19,16 +21,37 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import {
+  CASE_INTERIOR_THEME,
+  GameCaseBookletShell,
+  GameCaseDiscTray,
+  GameCaseOpenHD,
+  GameLaunchCurtain,
+  type OpenCaseBounds,
+} from "./GameCaseInterior";
 import { PlatformLogo } from "./PlatformLogos";
-import type { GameEntry, ItemCategory, PlatformType } from "../types";
+import { UninstalledGamesShelf } from "./UninstalledBox";
+import type {
+  GameEntry,
+  ItemCategory,
+  ModGameProfile,
+  PlatformType,
+  UninstalledGame,
+} from "../types";
 
 interface GamesViewProps {
   games: GameEntry[];
+  uninstalledGames: UninstalledGame[];
+  modProfiles: ModGameProfile[];
   searchQuery: string;
   loading: boolean;
   fetchingCovers: boolean;
   hiddenCount: number;
   onLaunchGame: (game: GameEntry) => void;
+  onInstallUninstalledGame: (game: UninstalledGame) => void;
+  onUninstalledNameResolved: (appId: string, name: string) => void;
+  onInstallCompleted: () => void;
+  onOpenGameMods: (section: "nexus" | "curseforge", profileId?: string) => void;
   onAddManualGame: (name: string, exePath: string, coverPath?: string) => Promise<void>;
   onRemoveManualGame: (id: string) => Promise<void>;
   onToggleCategory: (game: GameEntry) => Promise<void>;
@@ -273,27 +296,250 @@ type ViewMode = "shelf" | "grid";
 
 export function GamesView({
   games,
+  uninstalledGames,
+  modProfiles,
   searchQuery,
   loading,
   fetchingCovers,
   hiddenCount,
   onLaunchGame,
+  onInstallUninstalledGame,
+  onUninstalledNameResolved,
+  onInstallCompleted,
+  onOpenGameMods,
   onAddManualGame,
   onRemoveManualGame,
   onToggleCategory,
   onHideItem,
   onRestoreHidden,
 }: GamesViewProps) {
-  const [selectedCategory, setSelectedCategory] = useState<ItemCategory | "all">("game");
+  const [selectedCategory, setSelectedCategory] = useState<
+    ItemCategory | "all" | "uninstalled"
+  >("game");
   const [selectedPlatform, setSelectedPlatform] = useState<PlatformType | "all">("all");
   const [sortMode, setSortMode] = useState<SortMode>("az");
   const [viewMode, setViewMode] = useState<ViewMode>("shelf");
   const [activeShelfGameId, setActiveShelfGameId] = useState<string | null>(null);
+  const [spinningRoulette, setSpinningRoulette] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualExe, setManualExe] = useState("");
   const [manualCover, setManualCover] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  // Unified 3D Box + Seamless 1:1 Hi-DPI Hero Swap when fully open!
+  type UnifiedCaseStage =
+    | "zoomed"
+    | "open"
+    | "open-hd"
+    | "closing-door"
+    | "returning"
+    | "launching";
+  const [activeCase, setActiveCase] = useState<{
+    game: GameEntry;
+    stage: UnifiedCaseStage;
+    dx: number;
+    dy: number;
+    zoomScale: number;
+    halfZoomW: number;
+  } | null>(null);
+  const [launchCurtainVisible, setLaunchCurtainVisible] = useState(false);
+  const [hdBounds, setHdBounds] = useState<OpenCaseBounds | null>(null);
+  const caseTimersRef = useRef<number[]>([]);
+
+  const clearCaseTimers = useCallback(() => {
+    for (const id of caseTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    caseTimersRef.current = [];
+  }, []);
+
+  const resetHdCaseTilt = useCallback(() => {
+    const hdEl = document.querySelector<HTMLElement>('[data-hd-case="true"]');
+    if (hdEl) {
+      hdEl.style.setProperty("--hd-rx", "0deg");
+      hdEl.style.setProperty("--hd-ry", "0deg");
+      hdEl.style.setProperty("--mx", "0");
+      hdEl.style.setProperty("--my", "0");
+    }
+  }, []);
+
+  const openCaseFromElement = useCallback(
+    (game: GameEntry, el?: HTMLElement | null) => {
+      if (activeCase && activeCase.stage !== "returning") return;
+      clearCaseTimers();
+      setLaunchCurtainVisible(false);
+      setHdBounds(null);
+
+      const slotEl =
+        el || document.querySelector<HTMLElement>(`[data-box-game-id="${CSS.escape(game.id)}"]`);
+      const boxEl = slotEl?.querySelector<HTMLElement>(".box-3d");
+      const mainEl = slotEl?.closest("main") as HTMLElement | null;
+
+      const slotRect = slotEl?.getBoundingClientRect();
+      const mainRect = mainEl?.getBoundingClientRect() || {
+        left: 0,
+        top: 48,
+        width: window.innerWidth,
+        height: window.innerHeight - 92,
+      };
+      const boxW = boxEl?.offsetWidth || 224;
+      const boxH = boxEl?.offsetHeight || 318;
+
+      const targetCenterX = mainRect.left + mainRect.width / 2;
+      const targetCenterY = mainRect.top + mainRect.height / 2;
+      const slotCenterX = slotRect ? slotRect.left + slotRect.width / 2 : targetCenterX;
+      const slotCenterY = slotRect ? slotRect.bottom - boxH / 2 : targetCenterY;
+
+      const dx = Math.round(targetCenterX - slotCenterX);
+      const dy = Math.round(targetCenterY - slotCenterY);
+      const targetH = Math.min(mainRect.height * 0.74, 860);
+      const zoomScale = Number(Math.max(1.4, Math.min(2.6, targetH / boxH)).toFixed(3));
+      const halfZoomW = Math.round((boxW * zoomScale) / 2);
+
+      setActiveShelfGameId(game.id);
+      setActiveCase({ game, stage: "zoomed", dx, dy, zoomScale, halfZoomW });
+
+      const tOpen = window.setTimeout(() => {
+        setActiveCase((prev) =>
+          prev && prev.game.id === game.id ? { ...prev, stage: "open" } : prev
+        );
+      }, 360);
+
+      // Instant 1:1 Hero Model Swap once the hinged 3D shelf box finishes opening flat:
+      // Hide the scaled shelf box and mount the unified native 1:1 Hi-DPI GameCaseOpenHD at the EXACT pixel bounds!
+      const tSwapHD = window.setTimeout(() => {
+        const leftHalf = document.querySelector<HTMLElement>('[data-open-left-half="true"]');
+        const rightHalf = document.querySelector<HTMLElement>('[data-open-right-half="true"]');
+        if (leftHalf && rightHalf) {
+          const lr = leftHalf.getBoundingClientRect();
+          const rr = rightHalf.getBoundingClientRect();
+          const top = Math.min(lr.top, rr.top);
+          const bottom = Math.max(lr.bottom, rr.bottom);
+          const left = lr.left;
+          const width = rr.right - lr.left;
+          const height = bottom - top;
+          if (width > 300 && height > 200) {
+            setHdBounds({ left, top, width, height });
+            setActiveCase((prev) =>
+              prev && prev.game.id === game.id ? { ...prev, stage: "open-hd" } : prev
+            );
+          }
+        }
+      }, 1110);
+
+      caseTimersRef.current.push(tOpen, tSwapHD);
+    },
+    [activeCase, clearCaseTimers]
+  );
+
+  const closeActiveCaseImmediate = useCallback(() => {
+    clearCaseTimers();
+    resetHdCaseTilt();
+    setHdBounds(null);
+    setLaunchCurtainVisible(false);
+    setActiveShelfGameId(null);
+    setActiveCase(null);
+  }, [clearCaseTimers, resetHdCaseTilt]);
+
+  const closeActiveCase = useCallback(() => {
+    if (
+      !activeCase ||
+      activeCase.stage === "closing-door" ||
+      activeCase.stage === "returning" ||
+      activeCase.stage === "launching"
+    ) {
+      return;
+    }
+    clearCaseTimers();
+    const wasHD = activeCase.stage === "open-hd";
+    resetHdCaseTilt();
+    setActiveShelfGameId(null);
+
+    const startShuttingDoor = () => {
+      // Reverse Hero Swap: hide HD model & seamlessly hand back to the shelf 3D box which shuts its lid & glides home!
+      setHdBounds(null);
+      setActiveCase((prev) => (prev ? { ...prev, stage: "closing-door" } : null));
+
+      const tReturn = window.setTimeout(() => {
+        setActiveCase((prev) => (prev ? { ...prev, stage: "returning" } : null));
+      }, 320);
+
+      const tDone = window.setTimeout(() => {
+        setActiveCase(null);
+      }, 810);
+
+      caseTimersRef.current.push(tReturn, tDone);
+    };
+
+    if (wasHD) {
+      // Brief 110ms settle so any live mouse tilt levels smoothly to 0deg before the reverse swap!
+      const tLevel = window.setTimeout(startShuttingDoor, 110);
+      caseTimersRef.current.push(tLevel);
+    } else {
+      startShuttingDoor();
+    }
+  }, [activeCase, clearCaseTimers, resetHdCaseTilt]);
+
+  const launchFromActiveCase = useCallback(() => {
+    if (!activeCase || activeCase.stage === "launching") return;
+    clearCaseTimers();
+    const targetGame = activeCase.game;
+    resetHdCaseTilt();
+
+    setActiveCase((prev) => (prev ? { ...prev, stage: "launching" } : null));
+
+    const tFade = window.setTimeout(() => setLaunchCurtainVisible(true), 520);
+    const tLaunch = window.setTimeout(() => onLaunchGame(targetGame), 1260);
+    const tClose = window.setTimeout(() => {
+      setLaunchCurtainVisible(false);
+      setHdBounds(null);
+      setActiveShelfGameId(null);
+      setActiveCase(null);
+    }, 1950);
+    caseTimersRef.current.push(tFade, tLaunch, tClose);
+  }, [activeCase, clearCaseTimers, onLaunchGame, resetHdCaseTilt]);
+
+  // Escape key & live mouse-tracking tilt on the SINGLE unified 1:1 HD opened box (0 React re-renders!)
+  useEffect(() => {
+    if (!activeCase) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeActiveCase();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+
+    if (activeCase.stage !== "open-hd") {
+      return () => window.removeEventListener("keydown", onKey);
+    }
+
+    const onMove = (e: MouseEvent) => {
+      const hdEl = document.querySelector<HTMLElement>('[data-hd-case="true"]');
+      if (!hdEl) return;
+      const nx = (e.clientX / window.innerWidth) * 2 - 1;
+      const ny = (e.clientY / window.innerHeight) * 2 - 1;
+      const hdRy = nx * 5.0;
+      const hdRx = -ny * 4.0;
+      const gx = Math.round((e.clientX / window.innerWidth) * 100);
+      const gy = Math.round((e.clientY / window.innerHeight) * 100);
+      hdEl.style.setProperty("--hd-ry", `${hdRy.toFixed(2)}deg`);
+      hdEl.style.setProperty("--hd-rx", `${hdRx.toFixed(2)}deg`);
+      hdEl.style.setProperty("--mx", nx.toFixed(3));
+      hdEl.style.setProperty("--my", ny.toFixed(3));
+      hdEl.style.setProperty("--glare-x", `${gx}%`);
+      hdEl.style.setProperty("--glare-y", `${gy}%`);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousemove", onMove);
+    };
+  }, [activeCase, closeActiveCase]);
+
+  useEffect(() => () => clearCaseTimers(), [clearCaseTimers]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -378,6 +624,30 @@ export function GamesView({
     return groups;
   }, [filteredGames]);
 
+  const handleSpinRoulette = () => {
+    if (spinningRoulette || filteredGames.length < 2) return;
+    setSpinningRoulette(true);
+    let step = 0;
+    const totalSteps = 14;
+    const tick = () => {
+      const rand = filteredGames[Math.floor(Math.random() * filteredGames.length)];
+      setActiveShelfGameId(rand.id);
+      step++;
+      if (step < totalSteps) {
+        window.setTimeout(tick, 65 + step * 14);
+      } else {
+        setSpinningRoulette(false);
+        window.setTimeout(() => {
+          const el = document.querySelector<HTMLElement>(
+            `[data-box-game-id="${CSS.escape(rand.id)}"]`
+          );
+          openCaseFromElement(rand, el);
+        }, 280);
+      }
+    };
+    tick();
+  };
+
   const handlePickExe = async () => {
     const path = await api.pickExecutable("Sélectionner l'exécutable (.exe)");
     if (path) {
@@ -454,6 +724,21 @@ export function GamesView({
           </button>
 
           <button
+            onClick={() => setSelectedCategory("uninstalled")}
+            className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
+              selectedCategory === "uninstalled"
+                ? "bg-sky-600 text-white shadow-md shadow-sky-600/25"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Archive className="h-3.5 w-3.5" />
+            Non installés
+            <span className="rounded-md bg-black/25 px-1.5 py-0.5 text-[10px]">
+              {uninstalledGames.length}
+            </span>
+          </button>
+
+          <button
             onClick={() => setSelectedCategory("software")}
             className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition ${
               selectedCategory === "software"
@@ -488,6 +773,20 @@ export function GamesView({
             <span className="rounded-xl border border-indigo-500/30 bg-indigo-500/10 px-3 py-1.5 text-[11px] font-medium text-indigo-300">
               Chargement des visuels...
             </span>
+          )}
+
+          {selectedCategory !== "software" &&
+            selectedCategory !== "uninstalled" &&
+            filteredGames.length >= 2 && (
+            <button
+              onClick={handleSpinRoulette}
+              disabled={spinningRoulette}
+              title="Tirer un jeu au sort sur l'étagère"
+              className="flex items-center gap-1.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/15 px-3 py-2 text-xs font-bold text-fuchsia-200 transition hover:bg-fuchsia-500/25 hover:text-white disabled:opacity-60"
+            >
+              <Dices className={`h-3.5 w-3.5 ${spinningRoulette ? "animate-spin" : ""}`} />
+              Au hasard
+            </button>
           )}
 
           {selectedCategory !== "software" && (
@@ -549,8 +848,8 @@ export function GamesView({
         </div>
       </div>
 
-      {/* Platform Filter Pills: ONLY shown in Grid mode (Shelf mode already has 1 shelf per platform!) */}
-      {effectiveViewMode === "grid" && (
+      {/* Platform Filter Pills: ONLY shown in Grid mode for installed items */}
+      {selectedCategory !== "uninstalled" && effectiveViewMode === "grid" && (
         <div className="mb-5 flex flex-wrap items-center gap-2">
           {platformFilters
             .filter((f) => f.id === "all" || (platformCounts[f.id] ?? 0) > 0)
@@ -577,7 +876,17 @@ export function GamesView({
       )}
 
       {/* Content */}
-      {loading ? (
+      {selectedCategory === "uninstalled" ? (
+        <UninstalledGamesShelf
+          games={uninstalledGames}
+          searchQuery={searchQuery}
+          sortMode={sortMode}
+          viewMode={viewMode}
+          onInstallGame={onInstallUninstalledGame}
+          onNameResolved={onUninstalledNameResolved}
+          onInstallCompleted={onInstallCompleted}
+        />
+      ) : loading ? (
         <div className="flex flex-1 items-center justify-center text-sm text-slate-400">
           Analyse des bibliothèques...
         </div>
@@ -707,21 +1016,51 @@ export function GamesView({
               return (
                 <section
                   key={platform}
-                  className="shelf-cabinet relative rounded-2xl border border-white/8"
+                  className="shelf-cabinet relative rounded-2xl border border-white/10"
                 >
-                  {/* Soft overhead store display spotlight */}
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-16 rounded-t-2xl bg-gradient-to-b from-white/[0.04] to-transparent" />
+                  {/* Realistic Overhead Showcase LED Strip illuminating the tops of the retail cases */}
+                  <div className="shelf-led-bar pointer-events-none absolute inset-x-10 top-0 h-[2px] rounded-full opacity-80" />
+                  <div className="pointer-events-none absolute inset-x-0 top-0 h-20 rounded-t-2xl bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent" />
 
                   {/* Shelf Row: no nested overflow-x-auto so vertical page scroll never traps! */}
                   <div
                     className="shelf-perspective flex flex-wrap items-end gap-x-[2px] gap-y-8 px-6 pb-0 pt-7"
-                    onMouseLeave={() => setActiveShelfGameId(null)}
+                    onMouseLeave={() => {
+                      if (!activeCase) setActiveShelfGameId(null);
+                    }}
                   >
                     {shelfGames.map((game) => {
                       const meta = PLATFORM_META[game.platform] || PLATFORM_META.manual;
                       const isActive = activeShelfGameId === game.id;
+                      const isThisCase = activeCase?.game.id === game.id;
+                      const caseStage = isThisCase ? activeCase.stage : undefined;
+                      const isSwappedToHD =
+                        isThisCase && (caseStage === "open-hd" || caseStage === "launching");
+                      const isDoorOpen =
+                        caseStage === "open" || caseStage === "open-hd" || caseStage === "launching";
+                      const isDoorClosing = caseStage === "closing-door" || caseStage === "returning";
                       const coverPreview = getCoverCandidates(game)[0];
                       const isXbox = game.platform === "xbox";
+
+                      // Exact 3D transform for THIS shelf .box-3d while zooming, opening, or closing!
+                      let boxInlineTransform: string | undefined;
+                      if (isThisCase && activeCase) {
+                        const { dx, dy, zoomScale, halfZoomW } = activeCase;
+                        if (caseStage === "zoomed") {
+                          boxInlineTransform = `translate3d(${dx}px, ${dy}px, 50px) scale(${zoomScale}) rotateX(0deg) rotateY(10deg)`;
+                        } else if (caseStage === "open" || caseStage === "open-hd" || caseStage === "launching") {
+                          boxInlineTransform = `translate3d(${dx + halfZoomW}px, ${dy}px, 60px) scale(${zoomScale}) rotateX(0deg) rotateY(0deg)`;
+                        } else if (caseStage === "closing-door") {
+                          boxInlineTransform = `translate3d(${dx}px, ${dy}px, 50px) scale(${zoomScale}) rotateX(0deg) rotateY(0deg)`;
+                        }
+                        // For "returning": leave undefined so CSS glides THIS EXACT BOX directly back to its natural resting vertical spine!
+                      }
+
+                      // Center 3D camera vanishing point dead-on the opened box in viewport center!
+                      const slotPerspectiveOrigin =
+                        isThisCase && activeCase && caseStage !== "returning"
+                          ? `calc(50% + ${activeCase.dx}px) calc(50% + ${activeCase.dy}px)`
+                          : undefined;
 
                       return (
                         <div
@@ -729,20 +1068,59 @@ export function GamesView({
                           tabIndex={0}
                           role="button"
                           data-gamepad-focusable="true"
-                          data-active-box={isActive ? "true" : "false"}
-                          onMouseEnter={() => setActiveShelfGameId(game.id)}
-                          onFocus={() => setActiveShelfGameId(game.id)}
-                          onClick={() => onLaunchGame(game)}
+                          data-active-box={isActive && !activeCase ? "true" : "false"}
+                          data-case-stage={
+                            caseStage === "open-hd" ? "open" : caseStage
+                          }
+                          data-box-game-id={game.id}
+                          style={
+                            slotPerspectiveOrigin
+                              ? { perspectiveOrigin: slotPerspectiveOrigin }
+                              : undefined
+                          }
+                          onMouseEnter={() => {
+                            if (!activeCase) setActiveShelfGameId(game.id);
+                          }}
+                          onMouseMove={(e) => {
+                            if (activeCase) return;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const nx = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+                            const ny = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+                            const ry = 14 + nx * 12;
+                            const rx = 2 - ny * 8;
+                            const gx = Math.round(((e.clientX - rect.left) / rect.width) * 100);
+                            const gy = Math.round(((e.clientY - rect.top) / rect.height) * 100);
+                            e.currentTarget.style.setProperty("--ry", `${ry.toFixed(1)}deg`);
+                            e.currentTarget.style.setProperty("--rx", `${rx.toFixed(1)}deg`);
+                            e.currentTarget.style.setProperty("--gx", `${gx}%`);
+                            e.currentTarget.style.setProperty("--gy", `${gy}%`);
+                          }}
+                          onMouseLeave={(e) => {
+                            if (activeCase) return;
+                            e.currentTarget.style.setProperty("--ry", "14deg");
+                            e.currentTarget.style.setProperty("--rx", "2deg");
+                            e.currentTarget.style.setProperty("--gx", "24%");
+                            e.currentTarget.style.setProperty("--gy", "20%");
+                          }}
+                          onFocus={() => {
+                            if (!activeCase) setActiveShelfGameId(game.id);
+                          }}
+                          onClick={(e) => {
+                            if (!activeCase) openCaseFromElement(game, e.currentTarget);
+                          }}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter" || e.key === " ") {
+                            if (!activeCase && (e.key === "Enter" || e.key === " ")) {
                               e.preventDefault();
-                              onLaunchGame(game);
+                              openCaseFromElement(game, e.currentTarget);
                             }
                           }}
-                          className="box-slot cursor-pointer"
+                          className={`box-slot cursor-pointer ${isSwappedToHD ? "pointer-events-none opacity-0" : ""}`}
                         >
-                          <div className="box-3d">
-                            {/* === SPINE (Tranche réaliste de boîte magasin) === */}
+                          <div
+                            className="box-3d"
+                            style={boxInlineTransform ? { transform: boxInlineTransform } : undefined}
+                          >
+                            {/* === SPINE (Tranche réaliste de boîte magasin — même objet du début à la fin!) === */}
                             <div
                               className={`box-face box-spine relative flex flex-col overflow-hidden rounded-[2px] border shadow-[inset_3px_0_5px_rgba(255,255,255,0.22),inset_-3px_0_8px_rgba(0,0,0,0.85)] ${meta.shellBorder} ${meta.shellBg}`}
                             >
@@ -790,89 +1168,111 @@ export function GamesView({
                               <div className="pointer-events-none absolute inset-y-0 right-[2px] z-20 w-[1.5px] bg-black/65" />
                             </div>
 
-                            {/* === FRONT CASE (Vraie boîte magasin en polycarbonate 3D) === */}
+                            {/* === HINGED FRONT COVER DOOR (Même couverture qui pivote en 3D à l'ouverture!) === */}
                             <div
-                              className={`box-face box-front flex flex-col overflow-hidden rounded-r-[11px] rounded-l-[2px] border-[1.5px] shadow-[0_26px_52px_rgba(0,0,0,0.92)] ${meta.shellBorder} ${meta.shellBg}`}
+                              className={`box-front-hinge ${
+                                isDoorOpen
+                                  ? "box-front-hinge-open"
+                                  : isDoorClosing
+                                    ? "box-front-hinge-closing"
+                                    : ""
+                              }`}
                             >
-                              {/* Molded translucent plastic outer rim (Xbox emerald green / Steam navy / Epic obsidian) */}
-                              <div className="relative flex h-full w-full flex-col pt-[5px] pr-[5px] pb-[5px] pl-[2px]">
-                                {/* Top molded plastic emboss lip */}
-                                <div className="pointer-events-none absolute inset-x-0 top-0 h-[5px] bg-gradient-to-b from-white/30 to-transparent" />
+                              <div
+                                className={`box-face box-front polycarbonate-shell flex flex-col overflow-hidden rounded-r-[11px] rounded-l-[2px] border-[1.5px] ${meta.shellBorder} ${meta.shellBg}`}
+                              >
+                                {/* Molded translucent plastic outer rim */}
+                                <div className="relative flex h-full w-full flex-col pt-[6px] pr-[6px] pb-[6px] pl-[2px]">
+                                  <div className="pointer-events-none absolute inset-x-0 top-0 h-[6px] bg-gradient-to-b from-white/38 via-white/10 to-transparent" />
+                                  <div className="pointer-events-none absolute right-[1px] top-1/2 z-30 h-10 w-[4px] -translate-y-1/2 rounded-l-full bg-black/55 shadow-[inset_1px_0_1px_rgba(255,255,255,0.3)]" />
 
-                                {/* Inner Retail Printed Cover Sleeve */}
-                                <div className="relative flex h-full w-full flex-col overflow-hidden rounded-r-[7px] rounded-l-[1px] bg-[#0b0e15] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)]">
-                                  {/* Official Platform Retail Banner (e.g. authentic Xbox green top bar with logo) */}
-                                  <div
-                                    className={`relative z-10 flex shrink-0 items-center justify-between px-2.5 ${
-                                      isXbox
-                                        ? "h-8 border-b-[2px] border-[#9bf00b]/50"
-                                        : "h-7 border-b border-white/15"
-                                    } ${meta.headerBg} ${meta.headerText}`}
-                                  >
-                                    <span className="flex items-center gap-1.5 text-[10px] font-black tracking-wider drop-shadow-sm">
-                                      <PlatformLogo
-                                        platform={game.platform}
-                                        className={isXbox ? "h-4 w-4" : "h-3.5 w-3.5"}
-                                      />
-                                      <span>{meta.edition}</span>
-                                    </span>
-                                    {isXbox ? (
-                                      <span className="rounded-sm bg-black/30 px-1 py-[1px] text-[6.5px] font-bold tracking-wider text-emerald-100">
-                                        SERIES X • PC
-                                      </span>
-                                    ) : (
-                                      <span className="text-[7px] font-bold tracking-widest opacity-70">
-                                        PC
-                                      </span>
-                                    )}
-                                    <div className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-white/35" />
-                                  </div>
-
-                                  {/* Full Unobstructed Retail Cover Artwork */}
-                                  <div
-                                    className={`relative flex-1 overflow-hidden bg-gradient-to-br ${meta.gradient}`}
-                                  >
-                                    <GameCover game={game} compact />
-
-                                    {/* Printed title & subtle retail corner mark at bottom of cover */}
-                                    <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2.5 pt-10">
-                                      <p className="line-clamp-2 text-xs font-extrabold leading-tight text-white drop-shadow-[0_1px_3px_rgba(0,0,0,1)] 2xl:text-sm">
-                                        {game.name}
-                                      </p>
-                                      <div className="mt-1.5 flex items-center justify-between">
-                                        <span className="flex h-4 items-center justify-center rounded-[2px] border border-white/45 bg-black/75 px-1.5 text-[7px] font-black leading-none text-white shadow">
-                                          PC
-                                        </span>
+                                  {/* Inner Retail Printed Cover Sleeve */}
+                                  <div className="relative flex h-full w-full flex-col overflow-hidden rounded-r-[7px] rounded-l-[1px] bg-[#0b0e15] shadow-[inset_0_0_0_1px_rgba(255,255,255,0.12)]">
+                                    <div
+                                      className={`relative z-10 flex shrink-0 items-center justify-between px-2.5 ${
+                                        isXbox
+                                          ? "h-8 border-b-[2px] border-[#9bf00b]/50"
+                                          : "h-7 border-b border-white/15"
+                                      } ${meta.headerBg} ${meta.headerText}`}
+                                    >
+                                      <span className="flex items-center gap-1.5 text-[10px] font-black tracking-wider drop-shadow-sm">
                                         <PlatformLogo
                                           platform={game.platform}
-                                          className="h-3.5 w-3.5 text-white/85 drop-shadow"
+                                          className={isXbox ? "h-4 w-4" : "h-3.5 w-3.5"}
                                         />
-                                      </div>
+                                        <span>{meta.edition}</span>
+                                      </span>
+                                      {isXbox ? (
+                                        <span className="rounded-sm bg-black/30 px-1 py-[1px] text-[6.5px] font-bold tracking-wider text-emerald-100">
+                                          SERIES X • PC
+                                        </span>
+                                      ) : (
+                                        <span className="text-[7px] font-bold tracking-widest opacity-70">
+                                          PC
+                                        </span>
+                                      )}
+                                      <div className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-white/35" />
                                     </div>
 
-                                    {/* Realistic molded plastic hinge crease on left edge */}
-                                    <div className="pointer-events-none absolute inset-y-0 left-0 w-3.5 bg-gradient-to-r from-black/60 via-white/10 to-transparent" />
-                                    <div className="pointer-events-none absolute inset-y-0 left-[6px] w-[1px] bg-white/25" />
+                                    {/* Full Unobstructed Retail Cover Artwork */}
+                                    <div
+                                      className={`relative flex-1 overflow-hidden bg-gradient-to-br ${meta.gradient}`}
+                                    >
+                                      <GameCover game={game} compact />
 
-                                    {/* Cellophane / polycarbonate gloss sweep */}
-                                    <div className="plastic-gloss pointer-events-none absolute inset-0" />
+                                      <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/65 to-transparent px-3 pb-2.5 pt-10">
+                                        <p className="line-clamp-2 text-xs font-extrabold leading-tight text-white drop-shadow-[0_1px_3px_rgba(0,0,0,1)] 2xl:text-sm">
+                                          {game.name}
+                                        </p>
+                                        <div className="mt-1.5 flex items-center justify-between">
+                                          <span className="flex h-4 items-center justify-center rounded-[2px] border border-white/45 bg-black/75 px-1.5 text-[7px] font-black leading-none text-white shadow">
+                                            PC
+                                          </span>
+                                          <PlatformLogo
+                                            platform={game.platform}
+                                            className="h-3.5 w-3.5 text-white/85 drop-shadow"
+                                          />
+                                        </div>
+                                      </div>
+
+                                      <div className="pointer-events-none absolute inset-y-0 left-0 w-3.5 bg-gradient-to-r from-black/60 via-white/10 to-transparent" />
+                                      <div className="pointer-events-none absolute inset-y-0 left-[6px] w-[1px] bg-white/25" />
+                                      <div className="plastic-gloss pointer-events-none absolute inset-0" />
+                                    </div>
                                   </div>
                                 </div>
                               </div>
+
+                              {/* Physical Inside-Left Plastic Shell & Glossy Paper Backing */}
+                              {isThisCase && <GameCaseBookletShell game={game} />}
                             </div>
 
-                            {/* === TOP, BACK & RIGHT MOLDED PLASTIC CASE EDGES === */}
+                            {/* === INSIDE RIGHT TRAY + BLU-RAY DISC (during opening/closing swing) === */}
+                            {isThisCase && (
+                              <GameCaseDiscTray
+                                game={game}
+                                coverSrc={coverPreview}
+                                isOpen={isDoorOpen}
+                              />
+                            )}
+
+                            {/* === TOP, BOTTOM, BACK & RIGHT MOLDED PLASTIC CASE EDGES === */}
                             <div
-                              className={`box-face box-top rounded-r-[6px] border border-white/20 shadow-[inset_0_2px_4px_rgba(255,255,255,0.25)] ${meta.shellBg}`}
+                              className={`box-face box-top rounded-r-[6px] border border-white/25 shadow-[inset_0_2px_6px_rgba(255,255,255,0.38)] ${meta.shellBg}`}
+                            />
+                            <div
+                              className={`box-face box-bottom rounded-r-[6px] border border-white/10 shadow-inner ${meta.shellBg}`}
                             />
                             <div
                               className={`box-face box-back rounded-l-[10px] border border-white/10 ${meta.shellBg}`}
                             />
                             <div
-                              className={`box-face box-right flex flex-col items-center justify-center rounded-[2px] border border-white/20 shadow-inner ${meta.shellBg}`}
+                              className={`box-face box-right flex flex-col items-center justify-between py-6 rounded-[2px] border border-white/25 shadow-[inset_0_0_8px_rgba(0,0,0,0.75)] ${meta.shellBg}`}
                             >
+                              <div className="h-3 w-[3px] rounded-full bg-white/30" />
                               {/* Molded retail thumb-open indent */}
-                              <div className="h-12 w-2 rounded-full border border-white/15 bg-black/45 shadow-inner" />
+                              <div className="h-14 w-2.5 rounded-full border border-white/20 bg-black/55 shadow-[inset_0_2px_4px_rgba(0,0,0,0.9)]" />
+                              <div className="h-3 w-[3px] rounded-full bg-white/30" />
                             </div>
                           </div>
                         </div>
@@ -895,8 +1295,8 @@ export function GamesView({
                         {shelfGames.length} {shelfGames.length > 1 ? "boîtes" : "boîte"}
                       </span>
                     </div>
-                    <span className="text-[10px] font-medium text-slate-500">
-                      Clique sur une boîte pour lancer le jeu
+                    <span className="text-[10px] font-medium text-slate-400">
+                      Clique sur une boîte pour l&apos;ouvrir en 3D
                     </span>
                   </div>
                 </section>
@@ -936,7 +1336,7 @@ export function GamesView({
                     {meta.label}
                   </span>
 
-                  <div className="absolute right-2 top-2 flex items-center gap-1 opacity-0 transition group-hover:opacity-100">
+                  <div className="absolute right-2 top-2 z-30 flex items-center gap-1 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100">
                     <button
                       data-gamepad-ignore="true"
                       onClick={(e) => {
@@ -945,15 +1345,21 @@ export function GamesView({
                       }}
                       title={
                         game.category === "software"
-                          ? "Déplacer dans Jeux vidéo"
-                          : "Déplacer dans Logiciels & Apps"
+                          ? "Remettre cet élément dans Jeux vidéo"
+                          : "Déplacer cet élément dans Logiciels & Apps"
                       }
-                      className="rounded-lg bg-black/70 p-1.5 text-slate-200 backdrop-blur-md transition hover:bg-amber-500 hover:text-slate-950"
+                      className="flex items-center gap-1 rounded-lg bg-black/80 px-2 py-1 text-[10px] font-bold text-amber-200 ring-1 ring-white/15 backdrop-blur-md transition hover:bg-amber-500 hover:text-slate-950"
                     >
                       {game.category === "software" ? (
-                        <Gamepad2 className="h-3.5 w-3.5" />
+                        <>
+                          <Gamepad2 className="h-3 w-3" />
+                          <span>→ Jeux</span>
+                        </>
                       ) : (
-                        <Wrench className="h-3.5 w-3.5" />
+                        <>
+                          <Wrench className="h-3 w-3" />
+                          <span>→ Logiciels</span>
+                        </>
                       )}
                     </button>
 
@@ -984,7 +1390,7 @@ export function GamesView({
                     )}
                   </div>
 
-                  <div className="absolute inset-0 flex items-end bg-gradient-to-t from-black/85 via-black/20 to-transparent p-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus:opacity-100">
+                  <div className="pointer-events-none absolute inset-0 z-10 flex items-end bg-gradient-to-t from-black/85 via-black/20 to-transparent p-3 opacity-0 transition-opacity duration-200 group-hover:opacity-100 group-focus:opacity-100">
                     <span className="flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-500 py-2.5 text-xs font-bold text-white shadow-lg shadow-indigo-500/30 transition hover:bg-indigo-400">
                       <Play className="h-3.5 w-3.5 fill-current" />
                       {game.category === "software" ? "Lancer" : "Jouer"}
@@ -1104,6 +1510,63 @@ export function GamesView({
             </form>
           </div>
         </div>
+      )}
+      {/* Studio Backdrop & Seamless 1:1 Hi-DPI Hero-Swap Opened Box */}
+      {activeCase && (
+        <>
+          <div
+            data-gamepad-modal="true"
+            onClick={closeActiveCase}
+            className={`fixed inset-0 z-40 transition-opacity duration-350 ${
+              activeCase.stage === "zoomed" ||
+              activeCase.stage === "open" ||
+              activeCase.stage === "open-hd" ||
+              activeCase.stage === "launching"
+                ? "opacity-100"
+                : "pointer-events-none opacity-0"
+            }`}
+            style={{
+              background: `radial-gradient(circle at 50% 48%, ${
+                (CASE_INTERIOR_THEME[activeCase.game.platform] || CASE_INTERIOR_THEME.manual)
+                  .discAccent
+              }28 0%, rgba(5, 7, 13, 0.88) 44%, rgba(2, 4, 9, 0.96) 100%)`,
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={closeActiveCase}
+            title="Fermer la boîte (Échap / B)"
+            className={`fixed right-6 top-16 z-[70] flex items-center gap-1.5 rounded-xl border border-white/15 bg-[#0c101b]/90 px-3.5 py-2 text-xs font-semibold text-slate-200 transition duration-200 hover:bg-white/15 hover:text-white ${
+              activeCase.stage === "open" || activeCase.stage === "open-hd"
+                ? "opacity-100"
+                : "pointer-events-none opacity-0"
+            }`}
+          >
+            <X className="h-4 w-4" />
+            <span>Refermer</span>
+          </button>
+
+          {/* UNIFIED 1:1 NATIVE HI-DPI OPENED BOX (Hero Swap: replaces shelf box as ONE solid razor-sharp 3D object!) */}
+          {hdBounds && (activeCase.stage === "open-hd" || activeCase.stage === "launching") && (
+            <GameCaseOpenHD
+              game={activeCase.game}
+              coverSrc={getCoverCandidates(activeCase.game)[0]}
+              bounds={hdBounds}
+              modProfiles={modProfiles}
+              launching={activeCase.stage === "launching"}
+              onLaunch={launchFromActiveCase}
+              onCloseImmediate={closeActiveCaseImmediate}
+              onCloseAnimated={closeActiveCase}
+              onOpenGameMods={onOpenGameMods}
+              onToggleCategory={onToggleCategory}
+              onHideItem={onHideItem}
+              onRemoveManualGame={onRemoveManualGame}
+            />
+          )}
+
+          <GameLaunchCurtain game={activeCase.game} visible={launchCurtainVisible} />
+        </>
       )}
     </div>
   );

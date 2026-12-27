@@ -1,39 +1,67 @@
 import { useCallback, useEffect, useState } from "react";
 import {
+  Compass,
   DownloadCloud,
   Gamepad2,
+  HardDrive,
   Loader2,
-  MessageSquarePlus,
-  RefreshCw,
-  Search,
+  Music,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
   Sparkles,
   X,
 } from "lucide-react";
 import { api } from "./api";
 import { getBrowserMeta } from "./browsers";
 import { FeedbackModal } from "./components/FeedbackModal";
+import { FreeGamesView } from "./components/FreeGamesView";
+import { FriendsView } from "./components/FriendsView";
 import { GamesView } from "./components/GamesView";
+import { ModsView } from "./components/ModsView";
 import { MoviesView } from "./components/MoviesView";
+import { MusicView } from "./components/MusicView";
 import { OperaView } from "./components/OperaView";
 import { SettingsView } from "./components/SettingsView";
-import { Sidebar } from "./components/Sidebar";
-import { UninstalledBox } from "./components/UninstalledBox";
+import { TitleBar } from "./components/TitleBar";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { useGamepad } from "./hooks/useGamepad";
 import type {
   ActiveTab,
   AppConfig,
   DetectedTools,
+  DriveInfo,
+  FreeGameOffer,
   GameEntry,
+  ModEntry,
+  ModGameProfile,
   MovieEntry,
+  MusicAppStatus,
+  MusicNowPlaying,
+  SteamFriend,
   UninstalledGame,
   UpdateCheckResult,
 } from "./types";
 
-const TAB_ORDER: ActiveTab[] = ["games", "opera", "movies", "settings"];
+const TAB_ORDER: ActiveTab[] = [
+  "games",
+  "mods",
+  "free",
+  "friends",
+  "movies",
+  "music",
+  "opera",
+  "settings",
+];
 
 const EMPTY_CONFIG: AppConfig = {
   browserId: "opera_gx",
+  theme: "obsidian",
+  accentColor: "indigo",
+  customBgPath: null,
+  bgBlur: 6,
+  bgDim: 62,
   operaGxPath: null,
   vlcPath: null,
   movieFolders: [],
@@ -46,9 +74,28 @@ export function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [config, setConfig] = useState<AppConfig>(EMPTY_CONFIG);
   const [detectedTools, setDetectedTools] = useState<DetectedTools>({});
+  const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [games, setGames] = useState<GameEntry[]>([]);
+  const [modProfiles, setModProfiles] = useState<ModGameProfile[]>([]);
+  const [modNavTarget, setModNavTarget] = useState<{
+    section: "nexus" | "curseforge";
+    profileId?: string;
+  } | null>(null);
   const [uninstalledGames, setUninstalledGames] = useState<UninstalledGame[]>([]);
+  const [freeOffers, setFreeOffers] = useState<FreeGameOffer[]>([]);
+  const [loadingFree, setLoadingFree] = useState(false);
+  const [steamFriends, setSteamFriends] = useState<SteamFriend[]>([]);
+  const [loadingFriends, setLoadingFriends] = useState(false);
+  const [friendsError, setFriendsError] = useState<string | null>(null);
   const [movies, setMovies] = useState<MovieEntry[]>([]);
+  const [musicAppStatus, setMusicAppStatus] = useState<MusicAppStatus>({
+    spotifyInstalled: false,
+    spotifyRunning: false,
+    deezerInstalled: false,
+    deezerRunning: false,
+  });
+  const [nowPlaying, setNowPlaying] = useState<MusicNowPlaying | null>(null);
+  const [smartShuffleActive, setSmartShuffleActive] = useState(false);
   const [activeVideo, setActiveVideo] = useState<MovieEntry | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [appVersion, setAppVersion] = useState("0.1.0");
@@ -56,7 +103,6 @@ export function App() {
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<UpdateCheckResult | null>(null);
-  const [surpriseCountdown, setSurpriseCountdown] = useState<number | null>(null);
   const [loadingGames, setLoadingGames] = useState(true);
   const [fetchingCovers, setFetchingCovers] = useState(false);
   const [loadingMovies, setLoadingMovies] = useState(false);
@@ -128,34 +174,82 @@ export function App() {
     }
   }, []);
 
+  const refreshFreeGames = useCallback(async () => {
+    setLoadingFree(true);
+    try {
+      const offers = await api.getFreeGames();
+      setFreeOffers(offers);
+    } catch {
+      // ignore offline errors silently
+    } finally {
+      setLoadingFree(false);
+    }
+  }, []);
+
+  const refreshFriends = useCallback(async (apiKey?: string, steamId?: string) => {
+    setLoadingFriends(true);
+    setFriendsError(null);
+    try {
+      const list = await api.getSteamFriends(apiKey, steamId);
+      setSteamFriends(list);
+    } catch (err) {
+      setFriendsError(String(err));
+    } finally {
+      setLoadingFriends(false);
+    }
+  }, []);
+
+  const refreshModProfiles = useCallback(async () => {
+    try {
+      const list = await api.scanModProfiles();
+      setModProfiles(list);
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const refreshLibraries = useCallback(async () => {
     setLoadingGames(true);
     setLoadingMovies(true);
     try {
-      const [cfg, tools, scannedGames, scannedUninstalled, scannedMovies, version] =
-        await Promise.all([
-          api.getConfig(),
-          api.getDetectedTools(),
-          api.scanGames(),
-          api.scanUninstalledGames(),
-          api.scanMovies(),
-          api.getAppVersion(),
-        ]);
+      const [
+        cfg,
+        tools,
+        scannedGames,
+        scannedUninstalled,
+        scannedMovies,
+        version,
+        driveList,
+        musicApps,
+      ] = await Promise.all([
+        api.getConfig(),
+        api.getDetectedTools(),
+        api.scanGames(),
+        api.scanUninstalledGames(),
+        api.scanMovies(),
+        api.getAppVersion(),
+        api.getDrivesInfo().catch(() => [] as DriveInfo[]),
+        api.getMusicAppStatus().catch(() => ({
+          spotifyInstalled: false,
+          spotifyRunning: false,
+          deezerInstalled: false,
+          deezerRunning: false,
+        })),
+      ]);
       setConfig(cfg);
+      document.documentElement.dataset.theme = cfg.theme || "obsidian";
+      document.documentElement.dataset.accent = cfg.accentColor || "indigo";
       setDetectedTools(tools);
+      setDrives(driveList);
+      setMusicAppStatus(musicApps);
       setGames(scannedGames);
       setUninstalledGames(scannedUninstalled);
       setMovies(scannedMovies);
       setAppVersion(version);
       resolveMissingCovers(scannedGames);
-
-      // One-time 20s surprise on first launch of v0.2.0 (persisted immediately so it NEVER repeats)
-      if (version.startsWith("0.2.") && !cfg.v020SurpriseShown) {
-        const markedConfig: AppConfig = { ...cfg, v020SurpriseShown: true };
-        setConfig(markedConfig);
-        api.saveConfig(markedConfig).catch(() => {});
-        setSurpriseCountdown(20);
-      }
+      refreshFreeGames();
+      refreshModProfiles();
+      refreshFriends(cfg.steamApiKey || undefined, cfg.steamId || undefined);
 
       // Silent background update check at startup (uses configured URL or default GitHub Releases)
       api
@@ -180,17 +274,200 @@ export function App() {
     refreshLibraries();
   }, [refreshLibraries]);
 
-  useEffect(() => {
-    if (surpriseCountdown === null) return;
-    if (surpriseCountdown <= 0) {
-      setSurpriseCountdown(null);
-      return;
+  // Poll live Windows media session + running apps (with inFlight guard so PowerShell never piles up)
+  const refreshMusicNow = useCallback(async () => {
+    try {
+      const [np, st] = await Promise.all([
+        api.getMusicNowPlaying(),
+        api.getMusicAppStatus(),
+      ]);
+      setNowPlaying(np);
+      setMusicAppStatus(st);
+    } catch {
+      // ignore transient errors
     }
-    const timer = window.setTimeout(() => {
-      setSurpriseCountdown((prev) => (prev !== null ? prev - 1 : null));
-    }, 1000);
-    return () => window.clearTimeout(timer);
-  }, [surpriseCountdown]);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let inFlight = false;
+    const poll = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const [np, st] = await Promise.all([
+          api.getMusicNowPlaying(),
+          api.getMusicAppStatus(),
+        ]);
+        if (!cancelled) {
+          setNowPlaying(np);
+          setMusicAppStatus(st);
+        }
+      } catch {
+        // ignore transient errors
+      } finally {
+        inFlight = false;
+      }
+    };
+    poll();
+    const interval = window.setInterval(poll, activeTab === "music" ? 2500 : 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(interval);
+    };
+  }, [activeTab]);
+
+  const handleSeekMusic = async (positionSecs: number) => {
+    try {
+      await api.seekMusicPosition(positionSecs);
+      window.setTimeout(refreshMusicNow, 400);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  useEffect(() => {
+    if (nowPlaying && !nowPlaying.shuffleState && smartShuffleActive) {
+      setSmartShuffleActive(false);
+    }
+  }, [nowPlaying?.shuffleState, smartShuffleActive]);
+
+  const handleCycleMusicShuffle = async () => {
+    const shuffleOn = Boolean(nowPlaying?.shuffleState);
+    if (!shuffleOn) {
+      // Off -> Standard Shuffle
+      setSmartShuffleActive(false);
+      setNowPlaying((prev) => (prev ? { ...prev, shuffleState: true } : prev));
+      try {
+        await api.setMusicShuffle(true);
+        showToast("Lecture aléatoire activée");
+        window.setTimeout(refreshMusicNow, 350);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    } else if (!smartShuffleActive) {
+      // Standard Shuffle -> Smart Shuffle ✨ (queues 4 similar discovery tracks!)
+      setSmartShuffleActive(true);
+      setNowPlaying((prev) => (prev ? { ...prev, shuffleState: true } : prev));
+      try {
+        const msg = await api.spotifySmartShuffleBoost();
+        showToast(msg);
+        window.setTimeout(refreshMusicNow, 450);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    } else {
+      // Smart Shuffle -> Off
+      setSmartShuffleActive(false);
+      setNowPlaying((prev) => (prev ? { ...prev, shuffleState: false } : prev));
+      try {
+        await api.setMusicShuffle(false);
+        showToast("Lecture aléatoire désactivée");
+        window.setTimeout(refreshMusicNow, 350);
+      } catch (err) {
+        showToast(String(err), true);
+      }
+    }
+  };
+
+  const handleCycleMusicRepeat = async (next: "off" | "context" | "track") => {
+    setNowPlaying((prev) => (prev ? { ...prev, repeatState: next } : prev));
+    try {
+      await api.setMusicRepeat(next);
+      window.setTimeout(refreshMusicNow, 350);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetMusicVolume = async (percent: number) => {
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)));
+    setNowPlaying((prev) => (prev ? { ...prev, volumePercent: clamped } : prev));
+    try {
+      await api.setMusicVolume(clamped);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSelectMusicService = async (service: "spotify" | "deezer") => {
+    try {
+      const updated = await api.setMusicService(service);
+      setConfig(updated);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleAddMusicPlaylist = async (url: string, customTitle?: string) => {
+    try {
+      const updated = await api.addMusicPlaylist(url, customTitle);
+      setConfig(updated);
+      showToast("Playlist ajoutée à ton hub Musique !");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleRemoveMusicPlaylist = async (id: string) => {
+    try {
+      const updated = await api.removeMusicPlaylist(id);
+      setConfig(updated);
+      showToast("Playlist retirée.");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleMusicMediaCommand = async (
+    action: "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
+  ) => {
+    try {
+      await api.sendMusicMediaCommand(action);
+      window.setTimeout(() => {
+        api
+          .getMusicNowPlaying()
+          .then(setNowPlaying)
+          .catch(() => {});
+      }, 350);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleLaunchMusicApp = async (service: "spotify" | "deezer", uri?: string) => {
+    try {
+      await api.launchMusicApp(service, uri);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  // Silently re-sync installed & uninstalled games whenever the user returns to MonHub
+  // (e.g. right after uninstalling or installing a game in Steam / Epic / Windows Settings!)
+  useEffect(() => {
+    let lastSync = Date.now();
+    const onFocus = async () => {
+      const now = Date.now();
+      if (now - lastSync < 2500) return;
+      lastSync = now;
+      try {
+        const [scannedGames, scannedUninstalled, driveList] = await Promise.all([
+          api.scanGames(),
+          api.scanUninstalledGames(),
+          api.getDrivesInfo().catch(() => [] as DriveInfo[]),
+        ]);
+        setGames(scannedGames);
+        setUninstalledGames(scannedUninstalled);
+        setDrives(driveList);
+        resolveMissingCovers(scannedGames);
+      } catch {
+        // stay silent on focus refresh
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [resolveMissingCovers]);
 
   const handleLaunchGame = async (game: GameEntry) => {
     try {
@@ -384,10 +661,23 @@ export function App() {
     );
   }, []);
 
+  const handleDeleteVideo = async (movie: MovieEntry) => {
+    try {
+      await api.deleteVideoFile(movie.filePath);
+      setMovies((prev) => prev.filter((m) => m.id !== movie.id));
+      api.getDrivesInfo().then(setDrives).catch(() => {});
+      showToast(`Clip "${movie.title}" supprimé.`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
   const handleSaveConfig = async (nextConfig: AppConfig) => {
     try {
       const updated = await api.saveConfig(nextConfig);
       setConfig(updated);
+      document.documentElement.dataset.theme = updated.theme || "obsidian";
+      document.documentElement.dataset.accent = updated.accentColor || "indigo";
       showToast("Paramètres enregistrés.");
     } catch (err) {
       showToast(String(err), true);
@@ -433,243 +723,389 @@ export function App() {
     }
   };
 
-  const headerTitle: Record<ActiveTab, string> = {
-    games: "Bibliothèque de Jeux",
-    opera: `${activeBrowser.name} & Favoris`,
-    movies: "Médiathèque Films & Captures",
-    settings: "Paramètres",
+  const handleSaveSteamCreds = async (steamApiKey: string, steamId: string) => {
+    await handleSaveConfig({
+      ...config,
+      steamApiKey,
+      steamId: steamId || null,
+    });
+    await refreshFriends(steamApiKey, steamId);
   };
 
+  const handleOpenSteamChat = async (steamId: string) => {
+    try {
+      await api.launchGame(`steam://friends/message/${steamId}`, "uri");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleToggleSingleMod = async (profile: ModGameProfile, mod: ModEntry) => {
+    try {
+      await api.toggleSingleMod(profile.rootPath, profile.backupPath, mod.fileName, !mod.enabled);
+      await refreshModProfiles();
+      showToast(`${mod.name} ${mod.enabled ? "désactivé" : "activé"}.`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleSetVanillaMode = async (profile: ModGameProfile, vanilla: boolean) => {
+    try {
+      const msg = await api.setGameVanillaMode(
+        profile.rootPath,
+        profile.backupPath,
+        profile.kind,
+        vanilla
+      );
+      await refreshModProfiles();
+      showToast(msg);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleAddModFile = async (profile: ModGameProfile, sourcePath: string) => {
+    try {
+      await api.addModFile(profile.rootPath, sourcePath);
+      await refreshModProfiles();
+      showToast("Mod ajouté !");
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleAddCustomModProfile = async (gameName: string, folderPath: string) => {
+    try {
+      const updated = await api.addCustomModProfile(gameName, folderPath);
+      setConfig(updated);
+      await refreshModProfiles();
+      showToast(`Profil mods "${gameName}" ajouté.`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleDeleteSingleMod = async (mod: ModEntry) => {
+    try {
+      await api.deleteSingleMod(mod.path);
+      await refreshModProfiles();
+      showToast(`"${mod.name}" désinstallé définitivement.`);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const handleOpenGameMods = (section: "nexus" | "curseforge", profileId?: string) => {
+    setModNavTarget({ section, profileId });
+    setActiveTab("mods");
+  };
+
+  const handleDeleteAllMods = async (profile: ModGameProfile) => {
+    try {
+      const msg = await api.deleteAllMods(profile.rootPath, profile.backupPath, profile.kind);
+      await refreshModProfiles();
+      showToast(msg);
+    } catch (err) {
+      showToast(String(err), true);
+    }
+  };
+
+  const customBgUrl = api.toAssetUrl(config.customBgPath);
+  const onlineFriendsCount = steamFriends.filter(
+    (f) => f.personaState > 0 || Boolean(f.gameExtraInfo)
+  ).length;
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      <Sidebar
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden">
+      {/* Custom Wallpaper Backdrop Layer */}
+      {customBgUrl && (
+        <>
+          <img
+            src={customBgUrl}
+            alt=""
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 -z-20 h-full w-full scale-105 object-cover"
+            style={{ filter: `blur(${config.bgBlur ?? 6}px)` }}
+          />
+          <div
+            className="pointer-events-none fixed inset-0 -z-10"
+            style={{ backgroundColor: `rgba(7, 9, 14, ${(config.bgDim ?? 62) / 100})` }}
+          />
+        </>
+      )}
+
+      {/* Frameless Integrated Custom TitleBar & Top Navigation */}
+      <TitleBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        gamesCount={games.length}
-        moviesCount={movies.length}
-        bookmarks={config.operaBookmarks}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        onRefresh={refreshLibraries}
+        refreshing={loadingGames || loadingMovies}
         browserId={config.browserId}
-        onLaunchOpera={handleLaunchOpera}
+        gamesCount={games.length}
+        freeGamesCount={freeOffers.filter((o) => o.status === "active").length}
+        onlineFriendsCount={onlineFriendsCount}
+        moviesCount={movies.length}
+        hasUpdateAvailable={Boolean(availableUpdate)}
       />
 
-      <div className="flex min-w-0 flex-1 flex-col">
-        {/* Top Header */}
-        <header className="flex items-center justify-between gap-4 border-b border-white/8 bg-[#0b0e16]/70 px-6 py-4 backdrop-blur-md">
-          <h2 className="text-lg font-bold tracking-tight text-white">
-            {headerTitle[activeTab]}
-          </h2>
+      {/* Full-Width Main Content */}
+      <main className="flex-1 overflow-y-auto px-6 pt-5">
+        {activeTab === "games" && (
+          <GamesView
+            games={games}
+            uninstalledGames={uninstalledGames}
+            modProfiles={modProfiles}
+            searchQuery={searchQuery}
+            loading={loadingGames}
+            fetchingCovers={fetchingCovers}
+            hiddenCount={config.hiddenItems?.length ?? 0}
+            onLaunchGame={handleLaunchGame}
+            onInstallUninstalledGame={handleInstallUninstalledGame}
+            onUninstalledNameResolved={handleUninstalledNameResolved}
+            onInstallCompleted={refreshLibraries}
+            onOpenGameMods={handleOpenGameMods}
+            onAddManualGame={handleAddManualGame}
+            onRemoveManualGame={handleRemoveManualGame}
+            onToggleCategory={handleToggleCategory}
+            onHideItem={handleHideItem}
+            onRestoreHidden={handleRestoreHidden}
+          />
+        )}
 
-          <div className="flex items-center gap-3">
-            {activeTab !== "settings" && (
-              <div className="relative w-64 sm:w-80">
-                <Search className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Rechercher..."
-                  className="w-full rounded-xl border border-white/10 bg-[#121622] py-2 pl-10 pr-4 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:outline-none"
+        {activeTab === "mods" && (
+          <ModsView
+            profiles={modProfiles}
+            initialSelection={modNavTarget}
+            searchQuery={searchQuery}
+            onRefresh={refreshModProfiles}
+            onToggleSingleMod={handleToggleSingleMod}
+            onSetVanillaMode={handleSetVanillaMode}
+            onAddModFile={handleAddModFile}
+            onAddCustomProfile={handleAddCustomModProfile}
+            onDeleteSingleMod={handleDeleteSingleMod}
+            onDeleteAllMods={handleDeleteAllMods}
+            onOpenUrl={(url) => handleLaunchOpera(url)}
+          />
+        )}
+
+        {activeTab === "free" && (
+          <FreeGamesView
+            offers={freeOffers}
+            loading={loadingFree}
+            searchQuery={searchQuery}
+            browserName={activeBrowser.shortName}
+            onRefresh={refreshFreeGames}
+            onClaimOffer={(offer) => handleLaunchOpera(offer.claimUrl)}
+          />
+        )}
+
+        {activeTab === "friends" && (
+          <FriendsView
+            config={config}
+            friends={steamFriends}
+            loading={loadingFriends}
+            error={friendsError}
+            searchQuery={searchQuery}
+            onRefresh={() => refreshFriends()}
+            onSaveSteamCreds={handleSaveSteamCreds}
+            onOpenChat={handleOpenSteamChat}
+            onOpenUrl={(url) => handleLaunchOpera(url)}
+          />
+        )}
+
+        {activeTab === "opera" && (
+          <OperaView
+            bookmarks={config.operaBookmarks}
+            searchQuery={searchQuery}
+            browserId={config.browserId}
+            detectedBrowsers={detectedTools.browsers || []}
+            onSelectBrowser={handleSelectBrowser}
+            onLaunchOpera={handleLaunchOpera}
+            onAddBookmark={handleAddBookmark}
+            onRemoveBookmark={handleRemoveBookmark}
+          />
+        )}
+
+        {activeTab === "movies" && (
+          <MoviesView
+            movies={movies}
+            folders={config.movieFolders}
+            searchQuery={searchQuery}
+            loading={loadingMovies}
+            onAddFolder={handleAddMovieFolder}
+            onRemoveFolder={handleRemoveMovieFolder}
+            onPlayMovie={handlePlayMovie}
+            onThumbsExtracted={handleThumbsExtracted}
+            onDeleteVideo={handleDeleteVideo}
+          />
+        )}
+
+        {activeTab === "music" && (
+          <MusicView
+            service={config.musicService || "spotify"}
+            savedPlaylists={config.savedMusicPlaylists || []}
+            appStatus={musicAppStatus}
+            nowPlaying={nowPlaying}
+            smartShuffleActive={smartShuffleActive}
+            searchQuery={searchQuery}
+            onSelectService={handleSelectMusicService}
+            onAddPlaylist={handleAddMusicPlaylist}
+            onRemovePlaylist={handleRemoveMusicPlaylist}
+            onMediaCommand={handleMusicMediaCommand}
+            onCycleShuffle={handleCycleMusicShuffle}
+            onCycleRepeat={handleCycleMusicRepeat}
+            onSetVolume={handleSetMusicVolume}
+            onSeekMusic={handleSeekMusic}
+            onLaunchApp={handleLaunchMusicApp}
+            onRefreshStatus={refreshMusicNow}
+            onNotify={showToast}
+          />
+        )}
+
+        {activeTab === "settings" && (
+          <SettingsView
+            config={config}
+            detectedTools={detectedTools}
+            appVersion={appVersion}
+            checkingUpdate={checkingUpdate}
+            hasUpdateAvailable={Boolean(availableUpdate)}
+            onSaveConfig={handleSaveConfig}
+            onCheckUpdates={handleCheckUpdates}
+            onOpenFeedback={() => setFeedbackOpen(true)}
+          />
+        )}
+      </main>
+
+      {/* Sleek Bottom Dock: Quick Browser + Live SSD Storage + Controller Status */}
+      <footer className="z-20 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 bg-[#0a0d16]/85 px-5 py-2 text-[11px] text-slate-400 backdrop-blur-xl">
+        {/* Quick Browser + Top Favorites */}
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => handleLaunchOpera()}
+            className={`flex items-center gap-1.5 rounded-lg bg-gradient-to-r px-2.5 py-1 text-[11px] font-bold text-white shadow transition hover:brightness-110 ${activeBrowser.buttonBg}`}
+          >
+            <Compass className="h-3 w-3" />
+            {activeBrowser.shortName}
+          </button>
+
+          {config.operaBookmarks.slice(0, 3).map((bm) => (
+            <button
+              key={bm.id}
+              onClick={() => handleLaunchOpera(bm.url)}
+              className="hidden items-center gap-1.5 rounded-lg bg-white/5 px-2 py-1 text-[11px] text-slate-300 transition hover:bg-white/12 hover:text-white md:flex"
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: bm.color || "#818cf8" }}
+              />
+              {bm.title}
+            </button>
+          ))}
+        </div>
+
+        {/* Persistent Compact Live Now-Playing Mini-Player (Spotify / Deezer) */}
+        {nowPlaying && (
+          <div className="relative flex max-w-[340px] items-center gap-2 overflow-hidden rounded-xl border border-white/10 bg-white/[0.04] px-2.5 py-1 pb-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveTab("music")}
+              title="Ouvrir la platine vinyle 3D"
+              className="flex min-w-0 items-center gap-2 text-left transition hover:text-white"
+            >
+              {nowPlaying.thumbnailDataUrl ? (
+                <img
+                  src={nowPlaying.thumbnailDataUrl}
+                  alt=""
+                  className="h-5 w-5 shrink-0 rounded-full object-cover ring-1 ring-white/20"
+                />
+              ) : (
+                <Music className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+              )}
+              <span className="truncate text-[11px] font-semibold text-slate-200">
+                {nowPlaying.title}
+                {nowPlaying.artist ? ` — ${nowPlaying.artist}` : ""}
+              </span>
+            </button>
+            <div className="flex shrink-0 items-center gap-0.5 border-l border-white/10 pl-1.5">
+              <button
+                type="button"
+                onClick={() => handleMusicMediaCommand("prev")}
+                title="Précédent"
+                className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <SkipBack className="h-3 w-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMusicMediaCommand("play_pause")}
+                title="Lecture / Pause"
+                className="rounded p-1 text-white hover:bg-white/15"
+              >
+                {nowPlaying.isPlaying ? (
+                  <Pause className="h-3 w-3 fill-current" />
+                ) : (
+                  <Play className="h-3 w-3 fill-current" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMusicMediaCommand("next")}
+                title="Suivant"
+                className="rounded p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+              >
+                <SkipForward className="h-3 w-3" />
+              </button>
+            </div>
+            {nowPlaying.durationSecs > 0 && (
+              <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-white/10">
+                <div
+                  className="h-full transition-all duration-700"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.max(0, (nowPlaying.positionSecs / nowPlaying.durationSecs) * 100)
+                    ).toFixed(1)}%`,
+                    backgroundColor:
+                      nowPlaying.source === "spotify"
+                        ? "#1DB954"
+                        : nowPlaying.source === "deezer"
+                          ? "#A238FF"
+                          : "#818cf8",
+                  }}
                 />
               </div>
             )}
-
-            <button
-              onClick={() => handleCheckUpdates()}
-              disabled={checkingUpdate}
-              title={
-                availableUpdate
-                  ? `Mise à jour v${availableUpdate.latestVersion} disponible !`
-                  : "Rechercher une mise à jour"
-              }
-              className={`relative flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition disabled:opacity-50 ${
-                availableUpdate
-                  ? "border-emerald-400/70 bg-emerald-500/25 text-emerald-100 shadow-lg shadow-emerald-500/20 hover:bg-emerald-500/35"
-                  : "border-emerald-500/30 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 hover:text-white"
-              }`}
-            >
-              {checkingUpdate ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <DownloadCloud className="h-3.5 w-3.5" />
-              )}
-              {availableUpdate ? `MàJ v${availableUpdate.latestVersion}` : "Mise à jour"}
-              {availableUpdate && (
-                <span className="absolute -right-1 -top-1 flex h-3 w-3">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                  <span className="relative inline-flex h-3 w-3 rounded-full bg-emerald-400 ring-2 ring-[#0b0e16]" />
-                </span>
-              )}
-            </button>
-
-            <button
-              onClick={() => setFeedbackOpen(true)}
-              title="Envoyer un retour, une idée ou signaler un bug"
-              className="flex items-center gap-1.5 rounded-xl border border-indigo-500/30 bg-indigo-500/15 px-3 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-indigo-500/25 hover:text-white"
-            >
-              <MessageSquarePlus className="h-3.5 w-3.5" />
-              Feedback / Bug
-            </button>
-
-            <button
-              onClick={refreshLibraries}
-              title="Actualiser les bibliothèques"
-              className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-[#121622] px-3 py-2 text-xs font-medium text-slate-300 transition hover:bg-white/10 hover:text-white"
-            >
-              <RefreshCw
-                className={`h-3.5 w-3.5 ${
-                  loadingGames || loadingMovies ? "animate-spin text-indigo-400" : ""
-                }`}
-              />
-              Actualiser
-            </button>
           </div>
-        </header>
+        )}
 
-        {/* Main Content */}
-        <main className="flex-1 overflow-y-auto px-6 pt-6">
-          {activeTab === "games" && (
-            <>
-              <GamesView
-                games={games}
-                searchQuery={searchQuery}
-                loading={loadingGames}
-                fetchingCovers={fetchingCovers}
-                hiddenCount={config.hiddenItems?.length ?? 0}
-                onLaunchGame={handleLaunchGame}
-                onAddManualGame={handleAddManualGame}
-                onRemoveManualGame={handleRemoveManualGame}
-                onToggleCategory={handleToggleCategory}
-                onHideItem={handleHideItem}
-                onRestoreHidden={handleRestoreHidden}
-              />
-              {uninstalledGames.length > 0 && (
-                <UninstalledBox
-                  games={uninstalledGames}
-                  onInstallGame={handleInstallUninstalledGame}
-                  onNameResolved={handleUninstalledNameResolved}
-                />
-              )}
-            </>
-          )}
-
-          {activeTab === "opera" && (
-            <OperaView
-              bookmarks={config.operaBookmarks}
-              searchQuery={searchQuery}
-              browserId={config.browserId}
-              detectedBrowsers={detectedTools.browsers || []}
-              onSelectBrowser={handleSelectBrowser}
-              onLaunchOpera={handleLaunchOpera}
-              onAddBookmark={handleAddBookmark}
-              onRemoveBookmark={handleRemoveBookmark}
-            />
-          )}
-
-          {activeTab === "movies" && (
-            <MoviesView
-              movies={movies}
-              folders={config.movieFolders}
-              searchQuery={searchQuery}
-              loading={loadingMovies}
-              onAddFolder={handleAddMovieFolder}
-              onRemoveFolder={handleRemoveMovieFolder}
-              onPlayMovie={handlePlayMovie}
-              onThumbsExtracted={handleThumbsExtracted}
-            />
-          )}
-
-          {activeTab === "settings" && (
-            <SettingsView
-              config={config}
-              detectedTools={detectedTools}
-              appVersion={appVersion}
-              checkingUpdate={checkingUpdate}
-              onSaveConfig={handleSaveConfig}
-              onCheckUpdates={handleCheckUpdates}
-            />
-          )}
-        </main>
-        {/* Controller Status / Legend Bar */}
-        <footer className="flex items-center justify-between border-t border-white/8 bg-[#0b0e16]/90 px-6 py-2 text-[11px] text-slate-400 backdrop-blur-md">
-          <div className="flex items-center gap-2">
-            <Gamepad2
-              className={`h-3.5 w-3.5 ${
-                gamepad.connected ? "text-emerald-400" : "text-slate-600"
-              }`}
-            />
-            <span className={gamepad.connected ? "font-medium text-emerald-300" : "text-slate-500"}>
-              {gamepad.connected
-                ? `Manette connectée${gamepad.lastAction ? ` (${gamepad.lastAction})` : ""}`
-                : "Mode manette prêt (branche une manette)"}
-            </span>
+        {/* Live SSD / HDD Storage Pills */}
+        {drives.length > 0 && (
+          <div className="hidden items-center gap-3 xl:flex">
+            {drives.slice(0, 3).map((d) => (
+              <span key={d.drive} className="flex items-center gap-1 text-[10px] text-slate-400">
+                <HardDrive className="h-3 w-3 text-slate-500" />
+                <strong className="text-slate-200">{d.drive}</strong>
+                <span>{d.freeGb} Go libres</span>
+              </span>
+            ))}
           </div>
+        )}
 
-          <div className="hidden flex-wrap items-center gap-3 sm:flex">
-            <span>
-              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
-                Stick / D-Pad
-              </kbd>{" "}
-              Naviguer
-            </span>
-            <span>
-              <kbd className="rounded bg-indigo-500/30 px-1.5 py-0.5 text-[10px] font-bold text-indigo-200">
-                A
-              </kbd>{" "}
-              Lancer
-            </span>
-            <span>
-              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
-                LB / RB
-              </kbd>{" "}
-              Onglets
-            </span>
-            <span>
-              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
-                B
-              </kbd>{" "}
-              Retour
-            </span>
-            <span>
-              <kbd className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-slate-200">
-                X
-              </kbd>{" "}
-              Actualiser
-            </span>
-            <span>
-              <kbd className="rounded bg-rose-500/30 px-1.5 py-0.5 text-[10px] font-bold text-rose-200">
-                Y
-              </kbd>{" "}
-              {activeBrowser.shortName}
-            </span>
-          </div>
-        </footer>
-      </div>
-
-      {/* One-time v0.2.0 Update Surprise (auto-closes after 20s, never repeats) */}
-      {surpriseCountdown !== null && (
-        <div className="fixed inset-0 z-[60] flex flex-col items-center justify-center bg-black/95 p-6 backdrop-blur-md">
-          <div className="mb-4 flex w-full max-w-4xl items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Sparkles className="h-5 w-5 text-amber-400" />
-              <h2 className="text-lg font-extrabold text-white">
-                Bienvenue dans la mise à jour v0.2.0 !
-              </h2>
-            </div>
-            <span className="rounded-xl border border-white/15 bg-white/10 px-3 py-1 text-xs font-bold tabular-nums text-amber-300">
-              Fermeture automatique dans {surpriseCountdown}s
-            </span>
-          </div>
-
-          <div className="aspect-video w-full max-w-4xl overflow-hidden rounded-2xl border border-white/15 bg-black shadow-2xl">
-            <iframe
-              src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?autoplay=1&controls=0&rel=0&modestbranding=1"
-              title="Mise à jour v0.2.0"
-              allow="autoplay; encrypted-media; picture-in-picture"
-              className="h-full w-full border-0"
-            />
-          </div>
+        {/* Controller Status */}
+        <div className="flex items-center gap-2">
+          <Gamepad2
+            className={`h-3.5 w-3.5 ${gamepad.connected ? "text-emerald-400" : "text-slate-600"}`}
+          />
+          <span className={gamepad.connected ? "font-medium text-emerald-300" : "text-slate-500"}>
+            {gamepad.connected
+              ? `Manette${gamepad.lastAction ? ` (${gamepad.lastAction})` : ""}`
+              : "Manette prête"}
+          </span>
         </div>
-      )}
+      </footer>
 
       {/* Update Available Confirmation Modal */}
       {pendingUpdate && (
@@ -732,7 +1168,7 @@ export function App() {
       <FeedbackModal
         open={feedbackOpen}
         onClose={() => setFeedbackOpen(false)}
-        systemInfo={`v0.1.0 • Onglet: ${activeTab} • ${games.length} jeux/apps • ${movies.length} vidéos`}
+        systemInfo={`v${appVersion} • Onglet: ${activeTab} • ${games.length} jeux/apps • ${movies.length} vidéos`}
         hasWebhook={Boolean(config.feedbackWebhookUrl)}
         onSubmitted={showToast}
       />

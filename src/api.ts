@@ -3,9 +3,21 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
   DetectedTools,
+  DriveInfo,
+  FreeGameOffer,
   GameEntry,
   MediaProbeResult,
+  ModGameProfile,
   MovieEntry,
+  MusicAppStatus,
+  MusicCollectionTrack,
+  MusicNowPlaying,
+  MusicTrackItem,
+  NexusModPreview,
+  SpotifyAuthStatus,
+  SpotifyLibraryData,
+  SteamFriend,
+  SteamInstallProgress,
   UninstalledGame,
   UpdateCheckResult,
 } from "./types";
@@ -28,6 +40,22 @@ export const api = {
   removeManualGame: (id: string) => invoke<AppConfig>("remove_manual_game", { id }),
   launchGame: (launchTarget: string, launchType: string) =>
     invoke<void>("launch_game", { launchTarget, launchType }),
+  uninstallGame: (
+    gameId: string,
+    platform: string,
+    name: string,
+    launchTarget: string,
+    installDir?: string | null
+  ) =>
+    invoke<string>("uninstall_game", {
+      gameId,
+      platform,
+      name,
+      launchTarget,
+      installDir: installDir || null,
+    }),
+  getSteamInstallProgress: (appId: string) =>
+    invoke<SteamInstallProgress>("get_steam_install_progress", { appId }),
   setItemCategory: (id: string, category: "game" | "software") =>
     invoke<AppConfig>("set_item_category", { id, category }),
   resolveGameCover: (gameId: string, gameName: string) =>
@@ -73,6 +101,87 @@ export const api = {
     invoke<UpdateCheckResult>("check_for_updates", { urlOverride: urlOverride || null }),
   downloadAndInstallUpdate: (downloadUrl: string) =>
     invoke<string>("download_and_install_update", { downloadUrl }),
+  getFreeGames: () => invoke<FreeGameOffer[]>("get_free_games"),
+  detectSteamId: () => invoke<string | null>("detect_steam_id"),
+  getSteamFriends: (apiKey?: string, steamId?: string) =>
+    invoke<SteamFriend[]>("get_steam_friends", {
+      apiKey: apiKey || null,
+      steamId: steamId || null,
+    }),
+  getDrivesInfo: () => invoke<DriveInfo[]>("get_drives_info"),
+  deleteVideoFile: (videoPath: string) =>
+    invoke<void>("delete_video_file", { videoPath }),
+  scanModProfiles: () => invoke<ModGameProfile[]>("scan_mod_profiles"),
+  fetchNexusModsPreview: (domain: string, limit = 6) =>
+    invoke<NexusModPreview[]>("fetch_nexus_mods_preview", { domain, limit }),
+  toggleSingleMod: (rootPath: string, backupPath: string, fileName: string, enable: boolean) =>
+    invoke<void>("toggle_single_mod", { rootPath, backupPath, fileName, enable }),
+  setGameVanillaMode: (rootPath: string, backupPath: string, kind: string, vanilla: boolean) =>
+    invoke<string>("set_game_vanilla_mode", { rootPath, backupPath, kind, vanilla }),
+  addModFile: (rootPath: string, sourcePath: string) =>
+    invoke<void>("add_mod_file", { rootPath, sourcePath }),
+  addCustomModProfile: (gameName: string, folderPath: string) =>
+    invoke<AppConfig>("add_custom_mod_profile", { gameName, folderPath }),
+  openFolderInExplorer: (folderPath: string) =>
+    invoke<void>("open_folder_in_explorer", { folderPath }),
+  deleteSingleMod: (modPath: string) =>
+    invoke<void>("delete_single_mod", { modPath }),
+  deleteAllMods: (rootPath: string, backupPath: string, kind: string) =>
+    invoke<string>("delete_all_mods", { rootPath, backupPath, kind }),
+
+  getMusicAppStatus: () => invoke<MusicAppStatus>("get_music_app_status"),
+  getMusicNowPlaying: () => invoke<MusicNowPlaying | null>("get_music_now_playing"),
+  sendMusicMediaCommand: (
+    action: "play_pause" | "next" | "prev" | "stop" | "vol_up" | "vol_down" | "mute"
+  ) => invoke<void>("send_music_media_command", { action }),
+  launchMusicApp: (service: "spotify" | "deezer", uri?: string) =>
+    invoke<void>("launch_music_app", { service, uri: uri || null }),
+  openMusicWebview: (service: "spotify" | "deezer") =>
+    invoke<void>("open_music_webview", { service }),
+  searchMusicTracks: (query: string) =>
+    invoke<MusicTrackItem[]>("search_music_tracks", { query }),
+  addMusicPlaylist: (url: string, customTitle?: string) =>
+    invoke<AppConfig>("add_music_playlist", {
+      url,
+      customTitle: customTitle || null,
+    }),
+  removeMusicPlaylist: (id: string) =>
+    invoke<AppConfig>("remove_music_playlist", { id }),
+  setMusicService: (service: "spotify" | "deezer") =>
+    invoke<AppConfig>("set_music_service", { service }),
+  seekMusicPosition: (positionSecs: number) =>
+    invoke<void>("seek_music_position", { positionSecs }),
+  setMusicShuffle: (enabled: boolean) =>
+    invoke<void>("set_music_shuffle", { enabled }),
+  setMusicRepeat: (mode: "off" | "context" | "track") =>
+    invoke<void>("set_music_repeat", { mode }),
+  setMusicVolume: (volumePercent: number) =>
+    invoke<void>("set_music_volume", { volumePercent }),
+  spotifySmartShuffleBoost: () =>
+    invoke<string>("spotify_smart_shuffle_boost"),
+  spotifyStartAuth: (clientId: string) =>
+    invoke<SpotifyAuthStatus>("spotify_start_auth", { clientId }),
+  spotifyCancelAuth: () => invoke<void>("spotify_cancel_auth"),
+  spotifyGetAuthStatus: () => invoke<SpotifyAuthStatus>("spotify_get_auth_status"),
+  spotifyDisconnect: () => invoke<void>("spotify_disconnect"),
+  spotifyGetLibrary: () => invoke<SpotifyLibraryData>("spotify_get_library"),
+  spotifyGetCollectionTracks: (kind: string, itemId: string) =>
+    invoke<MusicCollectionTrack[]>("spotify_get_collection_tracks", { kind, itemId }),
+  spotifyPlayUri: (contextUri?: string | null, trackUri?: string | null) =>
+    invoke<string>("spotify_play_uri", {
+      contextUri: contextUri || null,
+      trackUri: trackUri || null,
+    }),
+  getDeezerCollectionTracks: (kind: string, itemId: string) =>
+    invoke<MusicCollectionTrack[]>("get_deezer_collection_tracks", { kind, itemId }),
+  pickModFile: async () => {
+    const selected = await open({
+      title: "Sélectionner un fichier mod (.zip, .jar, .asi, .dll, .pak)",
+      multiple: false,
+      filters: [{ name: "Mods", extensions: ["zip", "jar", "asi", "dll", "pak", "esp", "esm", "rpf"] }],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
 
   pickExecutable: async (title = "Sélectionner un fichier .exe") => {
     const selected = await open({

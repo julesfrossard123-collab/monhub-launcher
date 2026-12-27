@@ -12,6 +12,9 @@ interface FeedbackModalProps {
 
 type FeedbackKind = "bug" | "idea" | "other";
 
+const GITHUB_ISSUES_URL =
+  "https://github.com/julesfrossard123-collab/monhub-launcher/issues/new";
+
 export function FeedbackModal({
   open,
   onClose,
@@ -64,7 +67,24 @@ Infos : ${systemInfo}`;
     setSubmitting(true);
     try {
       const res = await api.submitFeedback(kind, author, title, message, systemInfo);
-      onSubmitted(res);
+
+      if (!hasWebhook) {
+        const prefix = kind === "bug" ? "[Bug]" : kind === "idea" ? "[Idée]" : "[Feedback]";
+        const label = kind === "bug" ? "bug" : kind === "idea" ? "enhancement" : "";
+        const issueTitle = `${prefix} ${title.trim()}`;
+        const issueBody = `**Auteur :** ${author.trim() || "Anonyme"}\n\n**Description :**\n${message.trim()}\n\n---\n*Infos système : ${systemInfo}*`;
+        const params = new URLSearchParams({
+          title: issueTitle,
+          body: issueBody,
+        });
+        if (label) params.set("labels", label);
+        const issueUrl = `${GITHUB_ISSUES_URL}?${params.toString()}`;
+        await api.launchOperaGx(issueUrl);
+        onSubmitted("Page GitHub Issues ouverte avec ton rapport pré-rempli !");
+      } else {
+        onSubmitted(res);
+      }
+
       setTitle("");
       setMessage("");
       onClose();
@@ -91,7 +111,7 @@ Infos : ${systemInfo}`;
               <p className="text-[11px] text-slate-400">
                 {hasWebhook
                   ? "Envoi direct sur Discord + sauvegarde locale"
-                  : "Sauvegarde locale + copie rapide (Webhook Discord configurable dans Paramètres)"}
+                  : "Ouvre automatiquement un ticket pré-rempli sur GitHub Issues"}
               </p>
             </div>
           </div>
@@ -211,7 +231,11 @@ Infos : ${systemInfo}`;
                 className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
               >
                 <Send className="h-3.5 w-3.5" />
-                {submitting ? "Envoi..." : hasWebhook ? "Envoyer" : "Enregistrer"}
+                {submitting
+                  ? "Envoi..."
+                  : hasWebhook
+                    ? "Envoyer sur Discord"
+                    : "Ouvrir sur GitHub"}
               </button>
             </div>
           </div>

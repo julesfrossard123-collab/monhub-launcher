@@ -37,6 +37,15 @@ export interface UninstalledGame {
   nameResolved: boolean;
 }
 
+export interface SteamInstallProgress {
+  appId: string;
+  status: "not_installed" | "downloading" | "staging" | "paused" | "installed";
+  percent: number;
+  bytesDownloaded: number;
+  bytesTotal: number;
+  speedBytesPerSec: number;
+}
+
 export interface ManualGame {
   id: string;
   name: string;
@@ -75,8 +84,20 @@ export interface DetectedBrowser {
   installed: boolean;
 }
 
+export interface DriveInfo {
+  drive: string;
+  freeGb: number;
+  totalGb: number;
+  usedPercent: number;
+}
+
 export interface AppConfig {
   browserId: string;
+  theme?: string;
+  accentColor?: string;
+  customBgPath?: string | null;
+  bgBlur?: number;
+  bgDim?: number;
   operaGxPath?: string | null;
   vlcPath?: string | null;
   movieFolders: string[];
@@ -88,6 +109,10 @@ export interface AppConfig {
   feedbackWebhookUrl?: string | null;
   updateManifestUrl?: string | null;
   v020SurpriseShown?: boolean;
+  steamApiKey?: string | null;
+  steamId?: string | null;
+  musicService?: "spotify" | "deezer";
+  savedMusicPlaylists?: SavedMusicPlaylist[];
 }
 
 export interface DetectedTools {
@@ -129,4 +154,164 @@ export interface UpdateCheckResult {
   downloadUrl?: string | null;
 }
 
-export type ActiveTab = "games" | "opera" | "movies" | "settings";
+export interface FreeGameOffer {
+  id: string;
+  title: string;
+  description: string;
+  store: string;
+  imageUrl?: string | null;
+  claimUrl: string;
+  status: "active" | "upcoming";
+  originalPrice?: string | null;
+  endDate?: string | null;
+}
+
+export interface SteamFriend {
+  steamId: string;
+  personaName: string;
+  avatarUrl: string;
+  personaState: number;
+  gameExtraInfo?: string | null;
+  gameId?: string | null;
+  profileUrl: string;
+  lastLogoff?: number | null;
+}
+
+export interface ModEntry {
+  id: string;
+  name: string;
+  fileName: string;
+  path: string;
+  enabled: boolean;
+  isDir: boolean;
+  sizeBytes: number;
+  version?: string | null;
+  thumbnailUrl?: string | null;
+  websiteUrl?: string | null;
+}
+
+export interface ModGameProfile {
+  id: string;
+  gameName: string;
+  kind: "gtav" | "folder";
+  source: "nexus" | "curseforge" | "custom";
+  rootPath: string;
+  backupPath: string;
+  activeCount: number;
+  disabledCount: number;
+  isVanilla: boolean;
+  mods: ModEntry[];
+  nexusDomain?: string | null;
+  mcVersion?: string | null;
+  modLoader?: string | null;
+  coverUrl?: string | null;
+}
+
+export interface NexusModPreview {
+  modId: number;
+  name: string;
+  summary: string;
+  author: string;
+  pictureUrl?: string | null;
+  endorsements: number;
+  downloads: number;
+  version: string;
+  modUrl: string;
+}
+
+export interface SavedMusicPlaylist {
+  id: string;
+  service: "spotify" | "deezer";
+  kind: "playlist" | "album" | "track" | "artist";
+  itemId: string;
+  title: string;
+  coverUrl?: string | null;
+  embedUrl: string;
+  externalUrl: string;
+}
+
+export interface MusicAppStatus {
+  spotifyInstalled: boolean;
+  spotifyPath?: string | null;
+  spotifyRunning: boolean;
+  deezerInstalled: boolean;
+  deezerPath?: string | null;
+  deezerRunning: boolean;
+}
+
+export interface MusicNowPlaying {
+  title: string;
+  artist: string;
+  album: string;
+  source: "spotify" | "deezer" | "monhub" | "other";
+  isPlaying: boolean;
+  thumbnailDataUrl?: string | null;
+  positionSecs: number;
+  durationSecs: number;
+  deviceName?: string | null;
+  trackUri?: string | null;
+  shuffleState?: boolean;
+  repeatState?: "off" | "context" | "track";
+  volumePercent?: number | null;
+}
+
+export interface SpotifyAuthStatus {
+  connected: boolean;
+  clientId?: string | null;
+  displayName?: string | null;
+  product?: string | null;
+  avatarUrl?: string | null;
+}
+
+export interface MusicCollectionItem {
+  id: string;
+  service: "spotify" | "deezer";
+  kind: "liked" | "playlist" | "album";
+  title: string;
+  subtitle: string;
+  coverUrl?: string | null;
+  trackCount: number;
+  uri: string;
+  externalUrl: string;
+}
+
+export interface SpotifyLibraryData {
+  likedCount: number;
+  playlists: MusicCollectionItem[];
+  albums: MusicCollectionItem[];
+}
+
+export interface MusicCollectionTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl?: string | null;
+  durationSecs: number;
+  uri: string;
+  contextUri?: string | null;
+  externalUrl: string;
+}
+
+export interface MusicTrackItem {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  albumId?: string | null;
+  durationSecs: number;
+  coverUrl?: string | null;
+  previewUrl?: string | null;
+  deezerUrl: string;
+  spotifySearchUrl: string;
+}
+
+export type ActiveTab =
+  | "games"
+  | "mods"
+  | "free"
+  | "friends"
+  | "movies"
+  | "music"
+  | "opera"
+  | "settings";

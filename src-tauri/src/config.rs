@@ -1,8 +1,18 @@
-use crate::models::{AppConfig, DetectedBrowser, DetectedTools};
+use crate::models::{AppConfig, DetectedBrowser, DetectedTools, DriveInfo, SavedWindowState};
 use std::fs;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
 use winreg::enums::*;
 use winreg::RegKey;
+
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+static CONFIG_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+
+fn config_lock() -> &'static Mutex<()> {
+    CONFIG_LOCK.get_or_init(|| Mutex::new(()))
+}
 
 pub fn get_config_path() -> PathBuf {
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
@@ -10,6 +20,7 @@ pub fn get_config_path() -> PathBuf {
 }
 
 pub fn load_config() -> AppConfig {
+    let _guard = config_lock().lock();
     let path = get_config_path();
     if let Ok(content) = fs::read_to_string(&path) {
         if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
@@ -17,18 +28,42 @@ pub fn load_config() -> AppConfig {
         }
     }
     let default_cfg = AppConfig::default();
-    let _ = save_config(&default_cfg);
+    let _ = write_config_unlocked(&default_cfg);
     default_cfg
 }
 
-pub fn save_config(config: &AppConfig) -> Result<(), String> {
+fn write_config_unlocked(config: &AppConfig) -> Result<(), String> {
     let path = get_config_path();
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Impossible de créer le dossier config: {}", e))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Impossible de créer le dossier config: {}", e))?;
     }
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("Erreur de sérialisation: {}", e))?;
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, &json).is_ok() {
+        if fs::rename(&tmp, &path).is_ok() {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&tmp);
+    }
     fs::write(&path, json).map_err(|e| format!("Erreur d'écriture config.json: {}", e))
+}
+
+pub fn save_config(config: &AppConfig) -> Result<(), String> {
+    let _guard = config_lock().lock();
+    write_config_unlocked(config)
+}
+
+pub fn save_window_state(state: SavedWindowState) {
+    let _guard = config_lock().lock();
+    let path = get_config_path();
+    let mut cfg = fs::read_to_string(&path)
+        .ok()
+        .and_then(|c| serde_json::from_str::<AppConfig>(&c).ok())
+        .unwrap_or_default();
+    cfg.window_state = Some(state);
+    let _ = write_config_unlocked(&cfg);
 }
 
 pub fn detect_opera_gx() -> Option<String> {
@@ -201,6 +236,30 @@ pub fn detect_all_browsers() -> Vec<DetectedBrowser> {
             }
         })
         .collect()
+}
+
+pub fn get_drives_info() -> Vec<DriveInfo> {
+    let ps = r#"Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Used -ne $null -and $_.Free -ne $null -and ($_.Used + $_.Free) -gt 10GB } | ForEach-Object { $tot = $_.Used + $_.Free; [PSCustomObject]@{ drive = ($_.Name + ':'); freeGb = [math]::Round($_.Free / 1GB, 1); totalGb = [math]::Round($tot / 1GB, 1); usedPercent = [int][math]::Round(($_.Used / $tot) * 100) } } | ConvertTo-Json -Compress"#;
+
+    let Ok(out) = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", ps])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+
+    if !out.status.success() {
+        return Vec::new();
+    }
+
+    if let Ok(arr) = serde_json::from_slice::<Vec<DriveInfo>>(&out.stdout) {
+        return arr;
+    }
+    if let Ok(single) = serde_json::from_slice::<DriveInfo>(&out.stdout) {
+        return vec![single];
+    }
+    Vec::new()
 }
 
 pub fn detect_tools() -> DetectedTools {

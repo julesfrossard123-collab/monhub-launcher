@@ -12,6 +12,7 @@ use walkdir::WalkDir;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "mkv", "avi", "mov", "webm"];
+pub const UNCLASSIFIED_GROUP: &str = "Non classés";
 
 const MOVIE_RELEASE_TOKENS: &[&str] = &[
     "2160p", "1080p", "720p", "4klight", "4k", "bluray", "bdrip", "webrip", "web-dl", "webdl",
@@ -31,8 +32,29 @@ fn thumb_file_for_path(video_path: &str) -> PathBuf {
     get_thumbs_cache_dir().join(format!("{:016x}.jpg", h))
 }
 
+/// Remove zero-width Unicode characters (e.g. Call of Duty window titles) and trademark glyphs
+fn strip_invisible_and_symbols(input: &str) -> String {
+    input
+        .chars()
+        .filter(|&c| {
+            !matches!(
+                c,
+                '\u{200B}'
+                    | '\u{200C}'
+                    | '\u{200D}'
+                    | '\u{FEFF}'
+                    | '\u{00AD}'
+                    | '®'
+                    | '™'
+                    | '©'
+            )
+        })
+        .collect()
+}
+
 fn clean_movie_title(file_stem: &str, is_movie: bool) -> String {
-    let replaced = file_stem.replace(['.', '_'], " ");
+    let cleaned = strip_invisible_and_symbols(file_stem);
+    let replaced = cleaned.replace(['.', '_'], " ");
     let words: Vec<&str> = replaced.split_whitespace().collect();
 
     if is_movie {
@@ -53,8 +75,97 @@ fn clean_movie_title(file_stem: &str, is_movie: bool) -> String {
     words.join(" ")
 }
 
-fn extract_capture_game_group(file_stem: &str, parent_folder: &str) -> String {
-    let generic_folders = [
+/// Strip date/time patterns like `_11-09-2022_18-52-06`, `__2024-01-14`, ` 2023-08-16 19-48-33`, ` 2023.08.16`
+fn strip_date_suffix(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+
+    for i in 0..len {
+        let is_sep = matches!(bytes[i], b' ' | b'_' | b'-' | b'.');
+        if !is_sep {
+            continue;
+        }
+        let rest = &input[i + 1..];
+        let rest_clean = rest.trim_start_matches(|c| c == '_' || c == '-' || c == ' ');
+        let rb = rest_clean.as_bytes();
+
+        // Pattern A: YYYY-MM-DD / YYYY.MM.DD / YYYY_MM_DD (2015..2039)
+        if rb.len() >= 10
+            && rb[0] == b'2'
+            && rb[1] == b'0'
+            && rb[2].is_ascii_digit()
+            && rb[3].is_ascii_digit()
+            && matches!(rb[4], b'-' | b'.' | b'_')
+            && rb[5].is_ascii_digit()
+            && rb[6].is_ascii_digit()
+        {
+            return input[..i].to_string();
+        }
+
+        // Pattern B: MM-DD-YYYY or DD-MM-YYYY (e.g. VALORANT_11-09-2022_18-52-06-701)
+        if rb.len() >= 10
+            && rb[0].is_ascii_digit()
+            && rb[1].is_ascii_digit()
+            && matches!(rb[2], b'-' | b'.' | b'_')
+            && rb[3].is_ascii_digit()
+            && rb[4].is_ascii_digit()
+            && matches!(rb[5], b'-' | b'.' | b'_')
+            && rb[6] == b'2'
+            && rb[7] == b'0'
+            && rb[8].is_ascii_digit()
+            && rb[9].is_ascii_digit()
+        {
+            return input[..i].to_string();
+        }
+    }
+
+    input.to_string()
+}
+
+/// Remove parenthetical engine/architecture suffixes like "(64-bit, DX11, Cooked)"
+fn strip_tech_suffixes(input: &str) -> String {
+    let mut s = input.to_string();
+    while let Some(start) = s.find('(') {
+        if let Some(end) = s[start..].find(')') {
+            let inner = s[start + 1..start + end].to_lowercase();
+            if inner.contains("64-bit")
+                || inner.contains("32-bit")
+                || inner.contains("dx11")
+                || inner.contains("dx12")
+                || inner.contains("cooked")
+                || inner.contains("vulkan")
+                || inner.contains("opengl")
+                || inner.contains("shipping")
+                || inner.contains("x64")
+            {
+                s.replace_range(start..=start + end, " ");
+                continue;
+            }
+        }
+        break;
+    }
+
+    // Strip trailing Minecraft version/mode like "Minecraft_ 1.18.2 - Singleplayer"
+    for marker in [
+        " - singleplayer",
+        " - multiplayer",
+        " - realms",
+        " dvr",
+        ".dvr",
+    ] {
+        let lower = s.to_lowercase();
+        if let Some(idx) = lower.find(marker) {
+            s.truncate(idx);
+        }
+    }
+
+    s
+}
+
+/// Check if a raw candidate is clearly NOT a video game (browser tab, desktop, generic recorder name, date)
+fn is_non_game_label(raw_lower: &str) -> bool {
+    let generic = [
+        "",
         "captures",
         "capture",
         "videos",
@@ -63,54 +174,288 @@ fn extract_capture_game_group(file_stem: &str, parent_folder: &str) -> String {
         "shared clips",
         "clips",
         "moments",
+        "steelseries moments",
         "stream",
         "downloads",
+        "desktop",
+        "bureau",
+        "films",
+        "movies",
+        "replay",
+        "replays",
+        "recordings",
+        "screen",
+        "screen recording",
+        "dji",
+        "100media",
+        "filmora",
+        "obs",
+        "medal",
+        "outplayed",
+        "nvidia",
+        "amd",
+        "unknown",
     ];
-
-    let parent_lower = parent_folder.trim().to_lowercase();
-    if !parent_lower.is_empty() && !generic_folders.contains(&parent_lower.as_str()) {
-        return parent_folder
-            .replace(['®', '™', '©'], "")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+    if generic.contains(&raw_lower) {
+        return true;
     }
-
-    // Parse from filename (e.g. "Forza-Horizon-5__2024-01-14", "Rocket-League®__2024...", "Forza Horizon 5 2023-01-05")
-    let cleaned = file_stem.replace(['®', '™', '©'], "");
-    if cleaned.to_lowercase().starts_with("clipsmoments") {
-        return "Clips & Moments".to_string();
+    if raw_lower.starts_with("clipsmoments")
+        || raw_lower.starts_with("volume{")
+        || raw_lower.starts_with("desktop ")
+        || raw_lower.starts_with("201")
+        || raw_lower.starts_with("202")
+        || raw_lower.starts_with("203")
+        || raw_lower.starts_with("dji_")
+        || raw_lower.starts_with("dji ")
+        || raw_lower.starts_with("img_")
+        || raw_lower.starts_with("vid_")
+        || raw_lower.starts_with("mov_")
+        || raw_lower.starts_with("pxl_")
+        || raw_lower.starts_with("watch ")
+        || raw_lower.contains("youtube")
+        || raw_lower.contains("streamable")
+        || raw_lower.contains(" - opera")
+        || raw_lower.contains("– opera")
+        || raw_lower.contains(" - google chrome")
+        || raw_lower.contains(" - chrome")
+        || raw_lower.contains(" - microsoft edge")
+        || raw_lower.contains(" - mozilla firefox")
+        || raw_lower.contains("discord")
+        || raw_lower.contains("twitch")
+        || raw_lower.contains("vlc media player")
+        || raw_lower.contains("explorateur de fichiers")
+    {
+        return true;
     }
+    // Reject strings starting with a number in parentheses like "(1680) ..."
+    if raw_lower.starts_with('(') {
+        return true;
+    }
+    // Reject strings without any ASCII letter
+    if !raw_lower.chars().any(|c| c.is_ascii_alphabetic()) {
+        return true;
+    }
+    false
+}
 
-    // Split before "__202" or " 202" or " 201"
-    let cut_source = if let Some((before, _)) = cleaned.split_once("__20") {
-        before
-    } else if let Some((before, _)) = cleaned.split_once(" 20") {
-        before
-    } else if let Some((before, _)) = cleaned.split_once("_20") {
-        before
-    } else if let Some((before, _)) = cleaned.split_once("-20") {
-        before
-    } else {
-        cleaned.as_str()
-    };
-
-    let normalized = cut_source
-        .replace(['-', '_'], " ")
+/// Map cleaned capture label to a single canonical game name (merges all spelling/casing/edition variants!)
+fn canonicalize_game_name(raw_candidate: &str) -> Option<String> {
+    let clean = strip_invisible_and_symbols(raw_candidate);
+    let no_date = strip_date_suffix(&clean);
+    let no_tech = strip_tech_suffixes(&no_date);
+    let spaced = no_tech
+        .replace(['_', '-', ':'], " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    let lower = spaced.to_lowercase();
 
-    if normalized.len() >= 2 && normalized.len() <= 48 {
-        normalized
-    } else {
-        "Autres captures".to_string()
+    if is_non_game_label(&lower) {
+        return None;
     }
+
+    // Strip trailing version numbers for games like "minecraft 1.18.2"
+    let compact: String = lower
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+
+    // Known canonical game mappings (one single unified folder per game!)
+    let canonical = if compact.starts_with("valorant") {
+        Some("Valorant")
+    } else if compact.starts_with("rocketleague") {
+        Some("Rocket League")
+    } else if compact.starts_with("grandtheftautov") || compact == "gtav" || compact == "gta5" {
+        Some("Grand Theft Auto V")
+    } else if compact.starts_with("fortnite") {
+        Some("Fortnite")
+    } else if compact.starts_with("forzahorizon6") {
+        Some("Forza Horizon 6")
+    } else if compact.starts_with("forzahorizon5") {
+        Some("Forza Horizon 5")
+    } else if compact.starts_with("forzahorizon4") {
+        Some("Forza Horizon 4")
+    } else if compact.starts_with("forzahorizon") {
+        Some("Forza Horizon")
+    } else if compact.starts_with("watchdogs2") {
+        Some("Watch Dogs 2")
+    } else if compact.starts_with("watchdogslegion") {
+        Some("Watch Dogs: Legion")
+    } else if compact.starts_with("watchdogs") {
+        Some("Watch Dogs")
+    } else if compact.starts_with("minecraftlegends") {
+        Some("Minecraft Legends")
+    } else if compact.starts_with("minecraftdungeons") {
+        Some("Minecraft Dungeons")
+    } else if compact.starts_with("minecraft") {
+        Some("Minecraft")
+    } else if compact.starts_with("roblox") {
+        Some("Roblox")
+    } else if compact.starts_with("liftoff") {
+        Some("Liftoff")
+    } else if compact.starts_with("warthunder") {
+        Some("War Thunder")
+    } else if compact.starts_with("counterstrike") || compact == "csgo" || compact == "cs2" {
+        Some("Counter-Strike")
+    } else if compact.contains("callofduty") && compact.contains("coldwar") {
+        Some("Call of Duty: Black Ops Cold War")
+    } else if compact.contains("callofduty") && compact.contains("modernwarfare") {
+        Some("Call of Duty: Modern Warfare")
+    } else if compact.contains("callofduty") && compact.contains("warzone") {
+        Some("Call of Duty: Warzone")
+    } else if compact.contains("callofduty") {
+        Some("Call of Duty")
+    } else if compact.starts_with("farcry5") {
+        Some("Far Cry 5")
+    } else if compact.starts_with("farcry6") {
+        Some("Far Cry 6")
+    } else if compact.starts_with("farcry4") {
+        Some("Far Cry 4")
+    } else if compact.starts_with("farcry3") {
+        Some("Far Cry 3")
+    } else if compact.starts_with("justcause4") {
+        Some("Just Cause 4")
+    } else if compact.starts_with("justcause3") {
+        Some("Just Cause 3")
+    } else if compact.starts_with("assassinscreedunity") {
+        Some("Assassin's Creed Unity")
+    } else if compact.starts_with("assassinscreedvalhalla") {
+        Some("Assassin's Creed Valhalla")
+    } else if compact.starts_with("assassinscreedodyssey") {
+        Some("Assassin's Creed Odyssey")
+    } else if compact.starts_with("assassinscreedorigins") {
+        Some("Assassin's Creed Origins")
+    } else if compact.starts_with("assassinscreedmirage") {
+        Some("Assassin's Creed Mirage")
+    } else if compact.starts_with("seaofthieves") {
+        Some("Sea of Thieves")
+    } else if compact.starts_with("overwatch") {
+        Some("Overwatch")
+    } else if compact.starts_with("paladins") {
+        Some("Paladins")
+    } else if compact.starts_with("battlefieldv") || compact.starts_with("battlefield5") {
+        Some("Battlefield V")
+    } else if compact.starts_with("battlefield1") {
+        Some("Battlefield 1")
+    } else if compact.starts_with("battlefield2042") {
+        Some("Battlefield 2042")
+    } else if compact.starts_with("fifa") || compact.starts_with("eafc") {
+        Some("FIFA / EA FC")
+    } else if compact == "uno" {
+        Some("UNO")
+    } else if compact.starts_with("golfwithyourfriends") {
+        Some("Golf With Your Friends")
+    } else if compact.starts_with("beamng") {
+        Some("BeamNG.drive")
+    } else if compact.starts_with("apexlegends") {
+        Some("Apex Legends")
+    } else if compact.starts_with("leagueoflegends") {
+        Some("League of Legends")
+    } else if compact.starts_with("rainbowsix") || compact.starts_with("tomclancysrainbowsix") {
+        Some("Rainbow Six Siege")
+    } else if compact.starts_with("cyberpunk2077") {
+        Some("Cyberpunk 2077")
+    } else if compact.starts_with("fallout4") {
+        Some("Fallout 4")
+    } else if compact.starts_with("eldenring") {
+        Some("Elden Ring")
+    } else if compact.starts_with("reddeadredemption2") || compact == "rdr2" {
+        Some("Red Dead Redemption 2")
+    } else if compact.starts_with("assettocorsa") {
+        Some("Assetto Corsa")
+    } else if compact.starts_with("farmingsimulator25") {
+        Some("Farming Simulator 25")
+    } else if compact.starts_with("farmingsimulator22") {
+        Some("Farming Simulator 22")
+    } else if compact.starts_with("flightsimulator") || compact.starts_with("microsoftflightsimulator") {
+        Some("Microsoft Flight Simulator")
+    } else if compact.starts_with("lethalcompany") {
+        Some("Lethal Company")
+    } else if compact.starts_with("theescapists2") {
+        Some("The Escapists 2")
+    } else if compact.starts_with("theescapists") {
+        Some("The Escapists")
+    } else if compact.starts_with("helldivers2") {
+        Some("Helldivers 2")
+    } else if compact.starts_with("garrysmod") {
+        Some("Garry's Mod")
+    } else if compact.starts_with("rust") && compact.len() <= 8 {
+        Some("Rust")
+    } else if compact.starts_with("pubg") {
+        Some("PUBG")
+    } else if compact.starts_with("destiny2") {
+        Some("Destiny 2")
+    } else if compact.starts_with("deadbydaylight") {
+        Some("Dead by Daylight")
+    } else if compact.starts_with("fallguys") {
+        Some("Fall Guys")
+    } else if compact.starts_with("amongus") {
+        Some("Among Us")
+    } else if compact.starts_with("trackmania") {
+        Some("Trackmania")
+    } else if compact.starts_with("eurotrucksimulator2") {
+        Some("Euro Truck Simulator 2")
+    } else {
+        None
+    };
+
+    if let Some(c) = canonical {
+        return Some(c.to_string());
+    }
+
+    // Fallback for any other real game capture: only accept if the raw string actually had a capture date/timestamp
+    // (meaning it was created by Xbox Game Bar / ShadowPlay / Outplayed / SteelSeries for a real game)
+    let had_date = no_date.len() < clean.len();
+    if had_date && spaced.len() >= 3 && spaced.len() <= 38 && spaced.split_whitespace().count() <= 5 {
+        // Title-case cleanly so "SOME GAME" and "Some Game" never split into 2 folders
+        let titled = spaced
+            .split_whitespace()
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(first) => {
+                        format!("{}{}", first.to_uppercase(), ch.as_str().to_lowercase())
+                    }
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some(titled);
+    }
+
+    None
+}
+
+fn extract_capture_game_group(file_stem: &str, parent_folder: &str) -> String {
+    // 1. Try parent folder first (e.g. "VALORANT_11-09-2022_18-52-06-701" -> "Valorant", "Rocket League" -> "Rocket League")
+    if let Some(from_parent) = canonicalize_game_name(parent_folder) {
+        return from_parent;
+    }
+    // 2. Try filename (e.g. "Rocket League (64-bit, DX11, Cooked) 2023-07-01" -> "Rocket League")
+    if let Some(from_file) = canonicalize_game_name(file_stem) {
+        return from_file;
+    }
+    // 3. Anything unrecognizable goes straight to "Non classés"
+    UNCLASSIFIED_GROUP.to_string()
 }
 
 fn classify_video(path: &Path, file_stem: &str, ext_lower: &str, size_bytes: u64) -> String {
     let path_lower = path.to_string_lossy().to_lowercase();
-    let stem_lower = file_stem.to_lowercase();
+    let stem_lower = strip_invisible_and_symbols(file_stem).to_lowercase();
+
+    // Explicit non-game personal video folders go into "Autres vidéos"
+    if path_lower.contains("\\video gta")
+        || path_lower.contains("\\videogta")
+        || path_lower.contains("\\premier leek")
+        || path_lower.contains("\\nouveauleek")
+        || path_lower.contains("\\video drone")
+        || path_lower.contains("\\drone\\")
+        || path_lower.contains("\\100media")
+        || path_lower.contains("\\filmora")
+    {
+        return "other".to_string();
+    }
 
     let is_dvr = stem_lower.contains(".dvr")
         || stem_lower.contains(" dvr")
@@ -146,9 +491,6 @@ fn classify_video(path: &Path, file_stem: &str, ext_lower: &str, size_bytes: u64
     }
 
     if is_dvr || in_capture_dir || path_lower.contains("\\video\\") {
-        if path_lower.contains("\\video gta") || path_lower.contains("\\videogta") {
-            return "other".to_string();
-        }
         return "capture".to_string();
     }
 
@@ -266,6 +608,7 @@ pub fn scan_movies(custom_folders: &[String]) -> Vec<MovieEntry> {
                 .unwrap_or_else(|| root.to_string_lossy().to_string());
 
             let modified_ts = metadata
+                .as_ref()
                 .and_then(|m| m.modified().ok())
                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                 .map(|d| d.as_secs())
@@ -304,6 +647,7 @@ pub fn scan_movies(custom_folders: &[String]) -> Vec<MovieEntry> {
         }
     }
 
+    // Sort all videos by creation/recording date descending (newest first)
     movies.sort_by(|a, b| b.modified_ts.cmp(&a.modified_ts));
     movies
 }
@@ -390,7 +734,6 @@ public static class WinThumb {{
             IShellItemImageFactory factory;
             int hr = SHCreateItemFromParsingName(srcPath, IntPtr.Zero, iid, out factory);
             if (hr != 0 || factory == null) return false;
-            // 0x08 = SIIGBF_THUMBNAILONLY, 0x01 = SIIGBF_BIGGERSIZEOK
             hr = factory.GetImage(new SIZE(480, 270), 0x08 | 0x01, out hbm);
             if (hr != 0 || hbm == IntPtr.Zero) {{
                 hr = factory.GetImage(new SIZE(480, 270), 0x00, out hbm);
@@ -443,6 +786,19 @@ foreach ($item in $items) {{
     }
 
     Ok(result)
+}
+
+pub fn delete_video_file(video_path: &str) -> Result<(), String> {
+    let p = Path::new(video_path);
+    if !p.exists() {
+        return Err("Fichier déjà supprimé ou introuvable.".to_string());
+    }
+    fs::remove_file(p).map_err(|e| format!("Impossible de supprimer le fichier : {}", e))?;
+    let thumb = thumb_file_for_path(video_path);
+    if thumb.exists() {
+        let _ = fs::remove_file(thumb);
+    }
+    Ok(())
 }
 
 pub fn launch_in_vlc(video_path: &str, configured_vlc: Option<&str>) -> Result<(), String> {

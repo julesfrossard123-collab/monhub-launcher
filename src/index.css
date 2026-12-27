@@ -25,14 +25,117 @@
   }
 }
 
+:root {
+  --accent: #6366f1;
+  --accent-soft: rgba(99, 102, 241, 0.2);
+  --accent-glow: rgba(99, 102, 241, 0.45);
+}
+
+:root[data-accent="violet"] {
+  --accent: #a855f7;
+  --accent-soft: rgba(168, 85, 247, 0.22);
+  --accent-glow: rgba(168, 85, 247, 0.45);
+}
+
+:root[data-accent="crimson"] {
+  --accent: #f43f5e;
+  --accent-soft: rgba(244, 63, 94, 0.22);
+  --accent-glow: rgba(244, 63, 94, 0.45);
+}
+
+:root[data-accent="cyan"] {
+  --accent: #06b6d4;
+  --accent-soft: rgba(6, 182, 212, 0.22);
+  --accent-glow: rgba(6, 182, 212, 0.45);
+}
+
+:root[data-accent="emerald"] {
+  --accent: #10b981;
+  --accent-soft: rgba(16, 185, 129, 0.22);
+  --accent-glow: rgba(16, 185, 129, 0.45);
+}
+
+:root[data-accent="amber"] {
+  --accent: #f59e0b;
+  --accent-soft: rgba(245, 158, 11, 0.22);
+  --accent-glow: rgba(245, 158, 11, 0.45);
+}
+
 body {
-  background: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.14), transparent 36%),
-    radial-gradient(circle at 85% 15%, rgba(236, 72, 153, 0.08), transparent 32%),
-    #090b10;
+  background: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.16), transparent 40%),
+    radial-gradient(circle at 85% 15%, rgba(236, 72, 153, 0.1), transparent 36%),
+    #080a0f;
   color: #e2e8f0;
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   overflow: hidden;
   user-select: none;
+}
+
+:root[data-theme="crimson_gx"] body {
+  background: radial-gradient(circle at 15% 0%, rgba(244, 63, 94, 0.24), transparent 42%),
+    radial-gradient(circle at 90% 90%, rgba(159, 18, 57, 0.22), transparent 42%),
+    #0b070a;
+}
+
+:root[data-theme="crimson_gx"] .shelf-wood-plank {
+  background: linear-gradient(
+    180deg,
+    rgba(244, 63, 94, 0.55) 0%,
+    rgba(42, 14, 24, 0.96) 14%,
+    rgba(20, 9, 14, 0.98) 65%,
+    rgba(10, 5, 8, 1) 100%
+  );
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.92), 0 0 22px rgba(244, 63, 94, 0.22);
+}
+
+:root[data-theme="cyberpunk"] body {
+  background: radial-gradient(circle at 15% 0%, rgba(236, 72, 153, 0.22), transparent 40%),
+    radial-gradient(circle at 88% 12%, rgba(6, 182, 212, 0.18), transparent 38%),
+    #080612;
+}
+
+:root[data-theme="cyberpunk"] .shelf-wood-plank {
+  background: linear-gradient(
+    180deg,
+    rgba(236, 72, 153, 0.55) 0%,
+    rgba(30, 18, 48, 0.96) 14%,
+    rgba(16, 11, 28, 0.98) 65%,
+    rgba(8, 6, 16, 1) 100%
+  );
+  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.92), 0 0 22px rgba(236, 72, 153, 0.2);
+}
+
+:root[data-theme="steel"] body {
+  background: radial-gradient(circle at 20% 0%, rgba(148, 163, 184, 0.16), transparent 40%),
+    #0a0d12;
+}
+
+:root[data-theme="steel"] .shelf-wood-plank {
+  background: linear-gradient(
+    180deg,
+    rgba(226, 232, 240, 0.35) 0%,
+    rgba(71, 85, 105, 0.9) 14%,
+    rgba(30, 41, 59, 0.96) 55%,
+    rgba(15, 23, 42, 1) 100%
+  );
+}
+
+:root[data-theme="minimal"] body {
+  background: #0a0a0c;
+}
+
+:root[data-theme="minimal"] .shelf-cabinet {
+  background: rgba(14, 14, 18, 0.85);
+  box-shadow: none;
+}
+
+:root[data-theme="minimal"] .shelf-wood-plank {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, #16161c 12%, #0e0e12 100%);
+}
+
+.accent-active {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent), 0 0 18px var(--accent-glow);
 }
 
 body.gamepad-active :focus,
@@ -40,31 +143,6 @@ body.gamepad-active [data-gamepad-focused="true"] {
   outline: 3px solid #818cf8 !important;
   outline-offset: 2px !important;
   box-shadow: 0 0 0 5px rgba(99, 102, 241, 0.28), 0 0 24px rgba(99, 102, 241, 0.45) !important;
-}
-
-.shelf-cabinet {
-  background: radial-gradient(ellipse at 50% 0%, rgba(255, 255, 255, 0.045), transparent 70%),
-    linear-gradient(180deg, #090b10 0%, #0d1017 65%, #07090d 100%);
-  box-shadow: inset 0 16px 32px rgba(0, 0, 0, 0.78), inset 0 -10px 24px rgba(0, 0, 0, 0.7);
-}
-
-.shelf-wood-plank {
-  background: linear-gradient(
-      180deg,
-      rgba(255, 255, 255, 0.14) 0%,
-      rgba(255, 255, 255, 0.03) 8%,
-      rgba(36, 30, 27, 0.96) 14%,
-      rgba(24, 20, 18, 0.98) 60%,
-      rgba(12, 10, 9, 1) 100%
-    ),
-    repeating-linear-gradient(
-      90deg,
-      rgba(255, 255, 255, 0.015) 0px,
-      rgba(255, 255, 255, 0.015) 2px,
-      transparent 2px,
-      transparent 11px
-    );
-  box-shadow: 0 18px 34px rgba(0, 0, 0, 0.92), 0 4px 10px rgba(0, 0, 0, 0.8);
 }
 
 :root {
@@ -89,19 +167,62 @@ body.gamepad-active [data-gamepad-focused="true"] {
   }
 }
 
+.shelf-cabinet {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% 0%, rgba(255, 255, 255, 0.065) 0%, transparent 70%),
+    linear-gradient(180deg, rgba(16, 20, 32, 0.92) 0%, rgba(9, 11, 18, 0.97) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 28px 40px -20px rgba(255, 255, 255, 0.045),
+    inset 0 -18px 28px rgba(0, 0, 0, 0.72),
+    0 24px 48px -16px rgba(0, 0, 0, 0.75);
+}
+
+.shelf-wood-plank {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0) 14%),
+    linear-gradient(180deg, #272226 0%, #171419 42%, #0c0a0e 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.85),
+    0 12px 24px rgba(0, 0, 0, 0.65);
+}
+
+.shelf-led-bar {
+  background: linear-gradient(
+    90deg,
+    transparent 2%,
+    rgba(255, 255, 255, 0.32) 18%,
+    rgba(255, 255, 255, 0.65) 50%,
+    rgba(255, 255, 255, 0.32) 82%,
+    transparent 98%
+  );
+  box-shadow: 0 2px 18px 2px rgba(255, 255, 255, 0.16);
+}
+
 .shelf-perspective {
-  perspective: 2200px;
+  /* Zero stacking context on the shelf wrapper so a single opened .box-slot can rise cleanly above z-40 backdrop! */
 }
 
 .box-slot {
+  --rx: 2deg;
+  --ry: 14deg;
+  --gx: 24%;
+  --gy: 20%;
+  --mx: 0;
+  --my: 0;
+  --glare-x: 35%;
+  --glare-y: 25%;
+  perspective: 2200px;
+  perspective-origin: 50% 50%;
   width: calc(var(--box-d) + 3px);
-  height: calc(var(--box-h) + 10px);
+  height: calc(var(--box-h) + 12px);
   display: flex;
   align-items: flex-end;
   justify-content: center;
   position: relative;
   flex-shrink: 0;
-  transition: width 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: width 380ms cubic-bezier(0.22, 1, 0.36, 1);
   outline: none;
 }
 
@@ -109,10 +230,10 @@ body.gamepad-active [data-gamepad-focused="true"] {
   content: "";
   position: absolute;
   bottom: -2px;
-  left: 2px;
-  right: 2px;
-  height: 10px;
-  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.88) 0%, transparent 72%);
+  left: 0;
+  right: 0;
+  height: 12px;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.94) 0%, transparent 72%);
   pointer-events: none;
   transition: opacity 300ms ease, transform 300ms ease;
 }
@@ -120,15 +241,38 @@ body.gamepad-active [data-gamepad-focused="true"] {
 .box-slot:hover,
 .box-slot:focus,
 .box-slot[data-active-box="true"] {
-  width: calc(var(--box-w) + 36px);
-  z-index: 40;
+  width: calc(var(--box-w) + 40px);
+  z-index: 30;
 }
 
 .box-slot:hover::after,
 .box-slot:focus::after,
 .box-slot[data-active-box="true"]::after {
-  opacity: 0.55;
-  transform: scaleX(1.15) translateY(5px);
+  opacity: 0.72;
+  transform: scaleX(1.18) translateY(8px);
+}
+
+/* Unified Single-Box Open States: THIS EXACT .box-slot rises cleanly above the z-40 dark backdrop! */
+.box-slot[data-case-stage="zoomed"],
+.box-slot[data-case-stage="open"],
+.box-slot[data-case-stage="closing-door"],
+.box-slot[data-case-stage="launching"] {
+  width: calc(var(--box-w) + 40px);
+  z-index: 60 !important;
+}
+
+/* While returning onto the shelf: slot narrows back to exact spine width while .box-3d glides straight home! */
+.box-slot[data-case-stage="returning"] {
+  width: calc(var(--box-d) + 3px) !important;
+  z-index: 60 !important;
+  pointer-events: none;
+}
+
+.box-slot[data-case-stage="zoomed"]::after,
+.box-slot[data-case-stage="open"]::after,
+.box-slot[data-case-stage="closing-door"]::after,
+.box-slot[data-case-stage="launching"]::after {
+  opacity: 0;
 }
 
 .box-3d {
@@ -137,14 +281,36 @@ body.gamepad-active [data-gamepad-focused="true"] {
   position: relative;
   transform-style: preserve-3d;
   transform-origin: center center;
+  will-change: transform;
   transform: translateZ(calc(var(--box-w) / -2)) rotateY(90deg);
-  transition: transform 380ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .box-slot:hover .box-3d,
 .box-slot:focus .box-3d,
 .box-slot[data-active-box="true"] .box-3d {
-  transform: translateY(-22px) translateZ(64px) rotateY(14deg) rotateX(2deg);
+  transform: translateY(-24px) translateZ(72px) rotateY(var(--ry)) rotateX(var(--rx));
+}
+
+.box-slot[data-case-stage="returning"] .box-3d {
+  transform: translateZ(calc(var(--box-w) / -2)) rotateY(90deg) !important;
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.box-slot[data-case-stage="open"] .box-3d {
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.box-slot[data-case-stage="open"][data-tilting="true"] .box-3d {
+  transition: transform 140ms ease-out;
+}
+
+.box-slot[data-case-stage="closing-door"] .box-3d {
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.box-slot[data-case-stage="launching"] .box-3d {
+  transition: transform 1320ms cubic-bezier(0.38, 0.04, 0.22, 1);
 }
 
 .box-face {
@@ -154,11 +320,85 @@ body.gamepad-active [data-gamepad-focused="true"] {
   -webkit-backface-visibility: hidden;
 }
 
+/* Hinged Front Cover Door right inside the unified .box-3d! */
+.box-front-hinge {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transform: translateZ(calc(var(--box-d) / 2)) rotateY(0deg);
+  transition: transform 740ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.box-front-hinge-open {
+  transform: translateZ(calc(var(--box-d) / 2)) rotateY(-180deg);
+}
+
+.box-front-hinge-closing {
+  transition: transform 300ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
 .box-front {
   left: 0;
   width: var(--box-w);
   height: var(--box-h);
-  transform: translateZ(calc(var(--box-d) / 2));
+  transform: translateZ(0.5px);
+}
+
+.box-front-inside {
+  left: 0;
+  width: var(--box-w);
+  height: var(--box-h);
+  transform: rotateY(180deg) translateZ(0.5px);
+}
+
+/* Inside Right Disc Tray seated flush right behind the hinged front cover (zero Z-gap/daylight!) */
+.box-tray-inside {
+  left: -2px;
+  width: calc(var(--box-w) + 2px);
+  height: var(--box-h);
+  z-index: 10;
+  transform: translateZ(calc(var(--box-d) / 2 - 1px));
+}
+
+/* Unified 1:1 Native Hi-DPI Opened Box (Hero Swap — ONE solid object, ZERO CSS zoom, 100% razor-sharp!) */
+.hd-case-stage {
+  --hd-rx: 0deg;
+  --hd-ry: 0deg;
+  --mx: 0;
+  --my: 0;
+  --glare-x: 35%;
+  --glare-y: 25%;
+  perspective: 2200px;
+}
+
+.hd-case-body {
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  will-change: transform;
+  transform: rotateX(var(--hd-rx)) rotateY(var(--hd-ry));
+  transition: transform 140ms ease-out;
+}
+
+.hd-case-launching {
+  transform: scale(2.45) translate3d(-25%, 0px, 0px) rotateX(0deg) rotateY(0deg) !important;
+  transition: transform 1320ms cubic-bezier(0.38, 0.04, 0.22, 1) !important;
+}
+
+@keyframes hdContentFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.hd-booklet-fade {
+  animation: hdContentFadeIn 220ms ease-out forwards;
 }
 
 .box-back {
@@ -190,18 +430,431 @@ body.gamepad-active [data-gamepad-focused="true"] {
   transform: rotateX(90deg) translateZ(calc(var(--box-h) / 2));
 }
 
+.box-bottom {
+  left: 0;
+  top: calc((var(--box-h) - var(--box-d)) / 2);
+  width: var(--box-w);
+  height: var(--box-d);
+  transform: rotateX(-90deg) translateZ(calc(var(--box-h) / 2));
+}
+
+/* Realistic glossy cellophane & studio reflection that follows the mouse */
 .plastic-gloss {
-  background: linear-gradient(
-    118deg,
-    rgba(255, 255, 255, 0.22) 0%,
-    rgba(255, 255, 255, 0.06) 24%,
-    rgba(255, 255, 255, 0) 46%,
-    rgba(255, 255, 255, 0.05) 68%,
-    rgba(0, 0, 0, 0.22) 100%
-  );
+  background:
+    radial-gradient(
+      circle 220px at var(--gx, 25%) var(--gy, 20%),
+      rgba(255, 255, 255, 0.28) 0%,
+      rgba(255, 255, 255, 0.08) 38%,
+      transparent 72%
+    ),
+    linear-gradient(
+      118deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(255, 255, 255, 0.08) 18%,
+      rgba(255, 255, 255, 0) 36%,
+      rgba(255, 255, 255, 0.09) 52%,
+      rgba(255, 255, 255, 0) 68%,
+      rgba(0, 0, 0, 0.26) 100%
+    );
+}
+
+/* Subtle glossy polycarbonate outer bezel sheen */
+.polycarbonate-shell {
+  box-shadow:
+    inset 0 1.5px 1px rgba(255, 255, 255, 0.42),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.65),
+    inset -2px 0 3px rgba(255, 255, 255, 0.22),
+    inset 2px 0 4px rgba(0, 0, 0, 0.5),
+    0 28px 54px -8px rgba(0, 0, 0, 0.92),
+    0 10px 22px -6px rgba(0, 0, 0, 0.8);
 }
 
 .spine-title {
   writing-mode: vertical-rl;
   text-orientation: mixed;
+}
+
+/* Studio interactive specular sweep across open case halves */
+.case-live-glare {
+  background: radial-gradient(
+    circle 340px at var(--glare-x, 35%) var(--glare-y, 25%),
+    rgba(255, 255, 255, 0.16) 0%,
+    rgba(255, 255, 255, 0.04) 40%,
+    transparent 70%
+  );
+}
+
+/* Optical Blu-ray / PC Disc concentric data micro-grooves */
+.disc-microgrooves {
+  background: repeating-radial-gradient(
+    circle at center,
+    rgba(255, 255, 255, 0.045) 0px,
+    rgba(255, 255, 255, 0.045) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+/* Ultra-realistic holographic rainbow diffraction sheen that reacts live to mouse movement! */
+.disc-holo {
+  background: conic-gradient(
+    from 18deg,
+    rgba(255, 255, 255, 0) 0deg,
+    rgba(255, 255, 255, 0.34) 14deg,
+    rgba(56, 189, 248, 0.34) 30deg,
+    rgba(168, 85, 247, 0.28) 48deg,
+    rgba(244, 114, 182, 0.22) 62deg,
+    rgba(255, 255, 255, 0) 84deg,
+    rgba(255, 255, 255, 0) 174deg,
+    rgba(255, 255, 255, 0.36) 190deg,
+    rgba(52, 211, 153, 0.3) 208deg,
+    rgba(250, 204, 21, 0.26) 224deg,
+    rgba(96, 165, 250, 0.24) 242deg,
+    rgba(255, 255, 255, 0) 268deg
+  );
+  will-change: transform;
+  transform: rotate(calc(var(--mx, 0) * 65deg + var(--my, 0) * 35deg));
+  transition: transform 140ms ease-out;
+}
+
+/* Secondary crisp studio diagonal specular streak on the glossy disc lacquer */
+.disc-specular-streak {
+  background: linear-gradient(
+    132deg,
+    transparent 24%,
+    rgba(255, 255, 255, 0.26) 44%,
+    rgba(255, 255, 255, 0.04) 50%,
+    rgba(255, 255, 255, 0.14) 54%,
+    transparent 70%
+  );
+  will-change: transform;
+  transform: translate3d(calc(var(--mx, 0) * 18px), calc(var(--my, 0) * 14px), 0);
+  transition: transform 140ms ease-out;
+}
+
+/* Optical disc starts rotated inside closed case, then glides smoothly upright to 0deg as case opens */
+.optical-disc-inner {
+  will-change: transform;
+  transform: rotate(-135deg);
+  transition: transform 1020ms cubic-bezier(0.16, 1, 0.3, 1) 130ms;
+}
+
+.optical-disc-aligned {
+  transform: rotate(0deg);
+}
+
+@keyframes discLaunchSpin {
+  0% {
+    transform: scale(1.02) rotate(0deg);
+  }
+  20% {
+    transform: scale(1.04) rotate(90deg);
+  }
+  50% {
+    transform: scale(1.06) rotate(680deg);
+  }
+  100% {
+    transform: scale(1.08) rotate(2880deg);
+  }
+}
+
+.disc-launching {
+  animation: discLaunchSpin 1.38s cubic-bezier(0.55, 0.02, 0.88, 0.28) forwards;
+  will-change: transform;
+}
+
+/* ============================================================================
+ * 3D Hi-Fi Studio Reference Turntable, Vinyl Ritual & Hinged Gatefold CSS
+ * ============================================================================ */
+
+@keyframes vinylSpin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-platter-spin {
+  animation: vinylSpin 3.6s linear infinite;
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.vinyl-platter-spin-45 {
+  animation: vinylSpin 2.65s linear infinite;
+  animation-play-state: running;
+  will-change: transform;
+}
+
+.vinyl-platter-paused {
+  animation: vinylSpin 3.6s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+
+.vinyl-platter-paused-45 {
+  animation: vinylSpin 2.65s linear infinite;
+  animation-play-state: paused;
+  will-change: transform;
+}
+
+/* Dramatic 3D Vinyl Drop & Eject Ritual */
+@keyframes vinylDropOntoPlatter {
+  0% {
+    opacity: 0;
+    transform: translate3d(140px, 160px, 180px) rotateX(48deg) rotateY(-24deg) scale(0.76);
+  }
+  28% {
+    opacity: 1;
+    transform: translate3d(38px, 34px, 75px) rotateX(22deg) rotateY(-8deg) scale(0.95);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, 0, 14px) rotateX(6deg) rotateY(0deg) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes vinylEjectFromPlatter {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateX(0deg) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-110px, -70px, 120px) rotateX(28deg) scale(0.84);
+  }
+}
+
+.vinyl-dropping {
+  animation: vinylDropOntoPlatter 820ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform;
+}
+
+.vinyl-ejecting {
+  animation: vinylEjectFromPlatter 360ms ease-in forwards;
+  will-change: transform;
+}
+
+/* Vintage Warm-Backlit Analog VU Meter Needle Animations */
+@keyframes vuBounceLeft {
+  0% { transform: rotate(-28deg); }
+  14% { transform: rotate(8deg); }
+  29% { transform: rotate(-12deg); }
+  43% { transform: rotate(24deg); }
+  57% { transform: rotate(-6deg); }
+  72% { transform: rotate(18deg); }
+  86% { transform: rotate(-22deg); }
+  100% { transform: rotate(4deg); }
+}
+
+@keyframes vuBounceRight {
+  0% { transform: rotate(-20deg); }
+  18% { transform: rotate(22deg); }
+  34% { transform: rotate(-14deg); }
+  50% { transform: rotate(14deg); }
+  66% { transform: rotate(28deg); }
+  82% { transform: rotate(-26deg); }
+  100% { transform: rotate(10deg); }
+}
+
+.vu-needle-l {
+  transform-origin: 50% 92%;
+  animation: vuBounceLeft 1.65s ease-in-out infinite alternate;
+}
+
+.vu-needle-r {
+  transform-origin: 50% 92%;
+  animation: vuBounceRight 1.92s ease-in-out infinite alternate;
+}
+
+.vu-needle-idle {
+  transform-origin: 50% 92%;
+  transform: rotate(-42deg);
+  transition: transform 420ms ease-out;
+}
+
+.vinyl-grooves {
+  background:
+    repeating-radial-gradient(
+      circle at center,
+      rgba(255, 255, 255, 0.048) 0px,
+      rgba(255, 255, 255, 0.048) 1px,
+      rgba(0, 0, 0, 0.28) 1px,
+      rgba(0, 0, 0, 0.28) 2.5px
+    ),
+    radial-gradient(
+      circle at center,
+      transparent 0%,
+      transparent 38%,
+      rgba(0, 0, 0, 0.72) 39%,
+      transparent 40.5%,
+      transparent 53%,
+      rgba(0, 0, 0, 0.62) 54%,
+      transparent 55.2%,
+      transparent 69%,
+      rgba(0, 0, 0, 0.58) 70%,
+      transparent 71.2%,
+      transparent 84%,
+      rgba(0, 0, 0, 0.52) 85%,
+      transparent 86.2%,
+      rgba(10, 10, 14, 0.96) 98%
+    );
+}
+
+/* Felt slipmat visible under the platter when no record is on deck */
+.felt-slipmat {
+  background:
+    radial-gradient(circle at center, rgba(255, 255, 255, 0.04) 0%, rgba(0, 0, 0, 0.55) 75%),
+    repeating-radial-gradient(
+      circle at center,
+      rgba(255, 255, 255, 0.015) 0px,
+      rgba(0, 0, 0, 0.14) 2px
+    ),
+    #18181f;
+}
+
+/* Dual opposing studio light reflections (warm amber + cool key light) */
+.vinyl-light-sheen {
+  background: conic-gradient(
+    from -35deg,
+    rgba(255, 255, 255, 0) 0deg,
+    rgba(255, 244, 214, 0.18) 20deg,
+    rgba(255, 255, 255, 0.28) 34deg,
+    rgba(255, 255, 255, 0.05) 54deg,
+    rgba(255, 255, 255, 0) 78deg,
+    rgba(255, 255, 255, 0) 170deg,
+    rgba(191, 219, 254, 0.15) 198deg,
+    rgba(255, 255, 255, 0.25) 216deg,
+    rgba(255, 255, 255, 0.04) 238deg,
+    rgba(255, 255, 255, 0) 265deg
+  );
+  mix-blend-mode: screen;
+}
+
+/* Extruded 3D Walnut & Satin Titanium Studio Turntable Plinth */
+.turntable-studio-deck {
+  background:
+    radial-gradient(ellipse 85% 50% at 35% 0%, rgba(255, 255, 255, 0.11) 0%, transparent 65%),
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.012) 0px,
+      rgba(255, 255, 255, 0.012) 2px,
+      transparent 2px,
+      transparent 5px
+    ),
+    linear-gradient(155deg, #2d241f 0%, #17151a 38%, #0d0d13 100%);
+  box-shadow:
+    inset 0 2px 1px rgba(255, 255, 255, 0.22),
+    inset 0 -3px 10px rgba(0, 0, 0, 0.85),
+    0 34px 68px -12px rgba(0, 0, 0, 0.96),
+    0 18px 34px -8px rgba(0, 0, 0, 0.82),
+    0 0 0 1px rgba(255, 255, 255, 0.09);
+}
+
+.turntable-front-skirt {
+  background: linear-gradient(180deg, #1b1716 0%, #0e0c0f 55%, #070609 100%);
+  border-top: 1px solid rgba(251, 191, 36, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 12px 24px rgba(0, 0, 0, 0.9);
+}
+
+.strobe-lamp-glow {
+  background: radial-gradient(
+    circle at 25% 50%,
+    rgba(251, 146, 60, 0.95) 0%,
+    rgba(234, 88, 12, 0.55) 35%,
+    rgba(234, 88, 12, 0) 72%
+  );
+}
+
+.turntable-strobe-rim {
+  background:
+    repeating-conic-gradient(
+      from 0deg,
+      rgba(226, 232, 240, 0.78) 0deg 1.8deg,
+      rgba(24, 28, 38, 0.95) 1.8deg 5.4deg
+    );
+}
+
+/* True 3D Hinged Gatefold Vinyl Jacket Modal */
+.gatefold-stage {
+  perspective: 2200px;
+}
+
+.gatefold-shell {
+  transform-style: preserve-3d;
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gatefold-front-hinge {
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  transition: transform 760ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.gatefold-front-hinge-open {
+  transform: rotateY(-180deg);
+}
+
+.gatefold-hd-body {
+  --hd-rx: 0deg;
+  --hd-ry: 0deg;
+  --glare-x: 40%;
+  --glare-y: 30%;
+  transform: perspective(1800px) rotateX(var(--hd-rx)) rotateY(var(--hd-ry));
+  transition: transform 150ms ease-out;
+  will-change: transform;
+}
+
+/* Compact, Dramatic 3D Vinyl Record Sleeves */
+.vinyl-sleeve-card {
+  --rx: 0deg;
+  --ry: 0deg;
+  --gx: 30%;
+  --gy: 20%;
+  perspective: 1200px;
+}
+
+.vinyl-sleeve-inner {
+  transform-style: preserve-3d;
+  transform: rotateX(var(--rx)) rotateY(var(--ry));
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.vinyl-sleeve-card:hover .vinyl-sleeve-inner {
+  transform: translateY(-14px) translateZ(26px) rotateX(var(--rx)) rotateY(var(--ry));
+}
+
+.vinyl-sleeve-disc {
+  transform: translateX(0%) rotate(0deg);
+  transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.vinyl-sleeve-card:hover .vinyl-sleeve-disc,
+.vinyl-sleeve-card[data-selected="true"] .vinyl-sleeve-disc {
+  transform: translateX(42%) rotate(68deg);
+}
+
+.vinyl-sleeve-gloss {
+  background:
+    radial-gradient(
+      circle 170px at var(--gx, 30%) var(--gy, 20%),
+      rgba(255, 255, 255, 0.25) 0%,
+      rgba(255, 255, 255, 0.06) 40%,
+      transparent 72%
+    ),
+    linear-gradient(
+      125deg,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0) 38%,
+      rgba(0, 0, 0, 0.32) 100%
+    );
 }
