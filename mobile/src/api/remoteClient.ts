@@ -1,5 +1,6 @@
 import type {
   CloudGamingStatus,
+  CloudOfferResponse,
   ConnectionState,
   HlsStartResponse,
   LaunchGameResponse,
@@ -371,7 +372,27 @@ export class RemoteApiClient {
     return this.requestJson<CloudGamingStatus>("/api/cloud/status");
   }
 
-  async startCloudHost(): Promise<CloudGamingStatus> {
-    return this.requestJson<CloudGamingStatus>("/api/cloud/start", { method: "POST" });
+  async sendCloudOffer(opts: {
+    sdp: string;
+    width: number;
+    height: number;
+    fps: number;
+    bitrateKbps: number;
+  }): Promise<CloudOfferResponse> {
+    return this.requestJson<CloudOfferResponse>("/api/cloud/offer", {
+      method: "POST",
+      body: JSON.stringify(opts),
+    });
+  }
+
+  async stopCloudSession(sessionId: string): Promise<void> {
+    try {
+      await fetch(`${this.baseUrl}/api/cloud/session/${encodeURIComponent(sessionId)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${this.token}` },
+      });
+    } catch {
+      // ignore teardown error
+    }
   }
 }

@@ -5,17 +5,38 @@ import type { AppearanceConfig } from "../types";
 
 interface AmbientBackdropProps {
   appearance: AppearanceConfig;
+  gameModeActive?: boolean;
 }
 
-export function AmbientBackdrop({ appearance }: AmbientBackdropProps) {
+export function AmbientBackdrop({ appearance, gameModeActive = false }: AmbientBackdropProps) {
   const particleCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const bgVideoRef = useRef<HTMLVideoElement | null>(null);
   const mediaUrl = api.toAssetUrl(appearance.bgMediaPath);
   const isVideo = isVideoMediaPath(appearance.bgMediaPath);
-  const effectAlpha = Math.max(0, Math.min(1, appearance.bgEffectIntensity / 100));
+  const effectAlpha = gameModeActive
+    ? 0
+    : Math.max(0, Math.min(1, appearance.bgEffectIntensity / 100));
 
-  // Lightweight floating studio particles canvas (only active when bgEffect === "particles")
+  // Pause background wallpaper video immediately in Mode Jeu or when hidden/minimized to tray (0% GPU decode!)
   useEffect(() => {
-    if (appearance.bgEffect !== "particles") return;
+    if (!isVideo) return;
+    const syncVideo = () => {
+      const v = bgVideoRef.current;
+      if (!v) return;
+      if (document.hidden || gameModeActive) {
+        v.pause();
+      } else {
+        v.play().catch(() => {});
+      }
+    };
+    syncVideo();
+    document.addEventListener("visibilitychange", syncVideo);
+    return () => document.removeEventListener("visibilitychange", syncVideo);
+  }, [isVideo, mediaUrl, gameModeActive]);
+
+  // Lightweight floating studio particles canvas (~30 FPS cap, cached CSS vars, 0% CPU in Mode Jeu or hidden)
+  useEffect(() => {
+    if (gameModeActive || appearance.bgEffect !== "particles") return;
     const canvas = particleCanvasRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
@@ -28,26 +49,46 @@ export function AmbientBackdrop({ appearance }: AmbientBackdropProps) {
     resize();
     window.addEventListener("resize", resize);
 
-    const COUNT = 38;
+    const COUNT = 32;
     const dots = Array.from({ length: COUNT }, (_, i) => ({
       x: Math.random() * canvas.width,
       y: Math.random() * canvas.height,
-      r: 1.2 + Math.random() * 2.6,
-      vx: (Math.random() - 0.5) * 0.32,
-      vy: -0.18 - Math.random() * 0.45,
+      r: 1.2 + Math.random() * 2.4,
+      vx: (Math.random() - 0.5) * 0.5,
+      vy: -0.28 - Math.random() * 0.65,
       alpha: 0.25 + Math.random() * 0.65,
       useSecondary: i % 3 === 0,
     }));
 
-    let rafId = 0;
-    const tick = () => {
-      rafId = requestAnimationFrame(tick);
-      if (document.hidden) return;
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-
+    let rgb1 = "99, 102, 241";
+    let rgb2 = "168, 85, 247";
+    const refreshColors = () => {
       const style = getComputedStyle(document.documentElement);
-      const rgb1 = style.getPropertyValue("--accent-rgb").trim() || "99, 102, 241";
-      const rgb2 = style.getPropertyValue("--accent-2-rgb").trim() || "168, 85, 247";
+      rgb1 = style.getPropertyValue("--accent-rgb").trim() || "99, 102, 241";
+      rgb2 = style.getPropertyValue("--accent-2-rgb").trim() || "168, 85, 247";
+    };
+    refreshColors();
+
+    let rafId = 0;
+    let lastDraw = 0;
+    let lastColorCheck = performance.now();
+
+    const tick = (now: number) => {
+      if (document.hidden) {
+        rafId = 0;
+        return;
+      }
+      rafId = requestAnimationFrame(tick);
+      // Cap at ~30 FPS (33ms) — half the GPU work, visually identical for slow floating particles
+      if (now - lastDraw < 33) return;
+      lastDraw = now;
+
+      if (now - lastColorCheck > 800) {
+        lastColorCheck = now;
+        refreshColors();
+      }
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       for (const d of dots) {
         d.x += d.vx;
@@ -62,7 +103,7 @@ export function AmbientBackdrop({ appearance }: AmbientBackdropProps) {
         const rgb = d.useSecondary ? rgb2 : rgb1;
         const a = d.alpha * effectAlpha * 0.78;
         ctx.beginPath();
-        ctx.arc(d.x, d.y, d.r * 3.2, 0, Math.PI * 2);
+        ctx.arc(d.x, d.y, d.r * 3.0, 0, Math.PI * 2);
         ctx.fillStyle = `rgba(${rgb}, ${(a * 0.16).toFixed(3)})`;
         ctx.fill();
 
@@ -73,12 +114,23 @@ export function AmbientBackdrop({ appearance }: AmbientBackdropProps) {
       }
     };
 
-    rafId = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener("resize", resize);
+    const onVisibility = () => {
+      if (!document.hidden && !rafId) {
+        lastDraw = 0;
+        rafId = requestAnimationFrame(tick);
+      }
     };
-  }, [appearance.bgEffect, effectAlpha]);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    if (!document.hidden) {
+      rafId = requestAnimationFrame(tick);
+    }
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", resize);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [appearance.bgEffect, effectAlpha, gameModeActive]);
 
   return (
     <>
@@ -87,6 +139,7 @@ export function AmbientBackdrop({ appearance }: AmbientBackdropProps) {
         <>
           {isVideo ? (
             <video
+              ref={bgVideoRef}
               key={mediaUrl}
               src={mediaUrl}
               autoPlay

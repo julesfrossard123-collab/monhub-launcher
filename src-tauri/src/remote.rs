@@ -476,6 +476,33 @@ pub fn stop_server() {
     shutdown_all_hls_sessions();
 }
 
+/// Pauses the Mobile Companion HTTP server & drops in-memory catalogs when Mode Jeu is triggered
+/// directly from the PC (without altering `config.json` `remote_server.enabled`).
+pub fn pause_for_pc_game_mode() -> bool {
+    let was_running = is_server_running();
+    if was_running {
+        stop_server();
+    }
+    if let Ok(mut cat) = catalog().lock() {
+        cat.entries.clear();
+        cat.by_id.clear();
+        cat.loaded = false;
+    }
+    if let Ok(mut gcat) = games_catalog().lock() {
+        gcat.installed.clear();
+        gcat.by_id.clear();
+        gcat.uninstalled.clear();
+        gcat.loaded = false;
+        gcat.uninstalled_loaded = false;
+    }
+    was_running
+}
+
+/// Restarts the Mobile Companion HTTP server automatically when PC Mode Jeu is turned off.
+pub fn resume_after_pc_game_mode() {
+    start_if_enabled();
+}
+
 pub fn start_server_on_port(port: u16) -> Result<(), String> {
     start_hls_reaper_once();
 
@@ -790,6 +817,7 @@ struct RemoteUninstalledGameItem {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LaunchGameRequest {
+    #[allow(dead_code)]
     #[serde(default)]
     cloud_mode: bool,
 }
@@ -1281,17 +1309,12 @@ fn handle_remote_client(mut stream: TcpStream) {
                 );
                 return;
             };
-            let req: LaunchGameRequest =
+            let _req: LaunchGameRequest =
                 serde_json::from_slice(&body_bytes).unwrap_or(LaunchGameRequest {
                     cloud_mode: false,
                 });
 
-            let mut cloud_status = cloud::detect_cloud_status();
-            if req.cloud_mode && cloud_status.installed && !cloud_status.running {
-                if let Ok(started) = cloud::start_cloud_host() {
-                    cloud_status = started;
-                }
-            }
+            let cloud_status = cloud::detect_cloud_status();
 
             match games::launch_game(&entry.launch_target, &entry.launch_type) {
                 Ok(()) => {
@@ -1321,19 +1344,53 @@ fn handle_remote_client(mut stream: TcpStream) {
             let status = cloud::detect_cloud_status();
             write_json_response(&mut stream, "200 OK", &cors, &json!(status));
         }
-        ("POST", ["api", "cloud", "start"]) => match cloud::start_cloud_host() {
-            Ok(status) => {
-                write_json_response(&mut stream, "200 OK", &cors, &json!(status));
+        ("POST", ["api", "cloud", "offer"]) => {
+            let req: cloud::CloudOfferRequest = match serde_json::from_slice(&body_bytes) {
+                Ok(r) => r,
+                Err(_) => {
+                    write_json_response(
+                        &mut stream,
+                        "400 Bad Request",
+                        &cors,
+                        &json!({ "error": "Offre WebRTC SDP invalide" }),
+                    );
+                    return;
+                }
+            };
+            match cloud::start_webrtc_session(req) {
+                Ok(ans) => {
+                    write_json_response(&mut stream, "200 OK", &cors, &json!(ans));
+                }
+                Err(e) => {
+                    write_json_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &cors,
+                        &json!({ "error": e }),
+                    );
+                }
             }
-            Err(e) => {
-                write_json_response(
-                    &mut stream,
-                    "400 Bad Request",
-                    &cors,
-                    &json!({ "error": e }),
-                );
-            }
-        },
+        }
+        ("DELETE", ["api", "cloud", "session", session_id]) => {
+            let stopped = cloud::stop_session(session_id);
+            write_json_response(&mut stream, "200 OK", &cors, &json!({ "stopped": stopped }));
+        }
+        ("GET", ["api", "gamemode", "status"]) => {
+            let status = crate::gamemode::get_status();
+            write_json_response(&mut stream, "200 OK", &cors, &json!(status));
+        }
+        ("POST", ["api", "gamemode", "toggle"]) => {
+            let enable = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+                .ok()
+                .and_then(|v| v.get("enable").and_then(|b| b.as_bool()))
+                .unwrap_or(!crate::gamemode::get_status().active);
+            let status = if enable {
+                crate::gamemode::enable_game_mode(false, false)
+            } else {
+                crate::gamemode::disable_game_mode(false)
+            };
+            write_json_response(&mut stream, "200 OK", &cors, &json!(status));
+        }
         _ => {
             write_json_response(
                 &mut stream,

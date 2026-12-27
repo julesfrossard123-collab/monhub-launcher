@@ -7,8 +7,8 @@ android {
         applicationId "com.monhub.launcher.mobile"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode project.hasProperty('monhubVersionCode') ? project.property('monhubVersionCode').toInteger() : 500
-        versionName project.hasProperty('monhubVersionName') ? project.property('monhubVersionName') : "0.5.0"
+        versionCode project.hasProperty('monhubVersionCode') ? project.property('monhubVersionCode').toInteger() : 600
+        versionName project.hasProperty('monhubVersionName') ? project.property('monhubVersionName') : "0.6.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

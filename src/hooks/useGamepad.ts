@@ -162,6 +162,7 @@ export function useGamepad(options: UseGamepadOptions): GamepadStatus {
 
   useEffect(() => {
     let rafId = 0;
+    let loopRunning = false;
     const prevButtonsByPad: Record<number, Record<number, boolean>> = {};
     let heldDirection: Direction | null = null;
     let nextRepeatTime = 0;
@@ -181,6 +182,15 @@ export function useGamepad(options: UseGamepadOptions): GamepadStatus {
         .forEach((el) => el.removeAttribute("data-gamepad-focused"));
     };
 
+    const stopLoop = () => {
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      loopRunning = false;
+      heldDirection = null;
+    };
+
     const syncConnection = () => {
       const rawPads = navigator.getGamepads ? Array.from(navigator.getGamepads()) : [];
       const connectedPads = rawPads.filter((p): p is Gamepad => Boolean(p && p.connected));
@@ -195,14 +205,6 @@ export function useGamepad(options: UseGamepadOptions): GamepadStatus {
       }
       return connectedPads;
     };
-
-    const handleConnect = () => syncConnection();
-    const handleDisconnect = () => syncConnection();
-
-    window.addEventListener("gamepadconnected", handleConnect);
-    window.addEventListener("gamepaddisconnected", handleDisconnect);
-    window.addEventListener("mousemove", clearGamepadMode, { passive: true });
-    syncConnection();
 
     const triggerButton = (index: number) => {
       const opts = optionsRef.current;
@@ -239,57 +241,92 @@ export function useGamepad(options: UseGamepadOptions): GamepadStatus {
     };
 
     const poll = (now: number) => {
+      if (document.hidden) {
+        stopLoop();
+        return;
+      }
+
       const connectedPads = syncConnection();
+      if (connectedPads.length === 0) {
+        // Zero CPU when no gamepad is connected — will wake immediately on `gamepadconnected`
+        stopLoop();
+        return;
+      }
 
-      if (connectedPads.length > 0) {
-        let activeDirection: Direction | null = null;
+      let activeDirection: Direction | null = null;
 
-        for (const pad of connectedPads) {
-          if (!prevButtonsByPad[pad.index]) {
-            prevButtonsByPad[pad.index] = {};
+      for (const pad of connectedPads) {
+        if (!prevButtonsByPad[pad.index]) {
+          prevButtonsByPad[pad.index] = {};
+        }
+        const prevButtons = prevButtonsByPad[pad.index];
+
+        for (const btnIdx of [0, 1, 2, 3, 4, 5]) {
+          const btn = pad.buttons[btnIdx];
+          const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
+          if (pressed && !prevButtons[btnIdx]) {
+            triggerButton(btnIdx);
           }
-          const prevButtons = prevButtonsByPad[pad.index];
-
-          for (const btnIdx of [0, 1, 2, 3, 4, 5]) {
-            const btn = pad.buttons[btnIdx];
-            const pressed = Boolean(btn && (btn.pressed || btn.value > 0.5));
-            if (pressed && !prevButtons[btnIdx]) {
-              triggerButton(btnIdx);
-            }
-            prevButtons[btnIdx] = pressed;
-          }
-
-          if (!activeDirection) {
-            activeDirection = readDirection(pad);
-          }
+          prevButtons[btnIdx] = pressed;
         }
 
-        if (activeDirection) {
-          if (activeDirection !== heldDirection) {
-            markGamepadMode(activeDirection);
-            navigateSpatially(activeDirection);
-            heldDirection = activeDirection;
-            nextRepeatTime = now + INITIAL_REPEAT_MS;
-          } else if (now >= nextRepeatTime) {
-            markGamepadMode(activeDirection);
-            navigateSpatially(activeDirection);
-            nextRepeatTime = now + REPEAT_INTERVAL_MS;
-          }
-        } else {
-          heldDirection = null;
+        if (!activeDirection) {
+          activeDirection = readDirection(pad);
         }
+      }
+
+      if (activeDirection) {
+        if (activeDirection !== heldDirection) {
+          markGamepadMode(activeDirection);
+          navigateSpatially(activeDirection);
+          heldDirection = activeDirection;
+          nextRepeatTime = now + INITIAL_REPEAT_MS;
+        } else if (now >= nextRepeatTime) {
+          markGamepadMode(activeDirection);
+          navigateSpatially(activeDirection);
+          nextRepeatTime = now + REPEAT_INTERVAL_MS;
+        }
+      } else {
+        heldDirection = null;
       }
 
       rafId = requestAnimationFrame(poll);
     };
 
-    rafId = requestAnimationFrame(poll);
+    const startLoopIfNeeded = () => {
+      if (loopRunning || document.hidden) return;
+      const pads = syncConnection();
+      if (pads.length > 0) {
+        loopRunning = true;
+        rafId = requestAnimationFrame(poll);
+      }
+    };
+
+    const handleConnect = () => startLoopIfNeeded();
+    const handleDisconnect = () => {
+      const pads = syncConnection();
+      if (pads.length === 0) stopLoop();
+    };
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stopLoop();
+      } else {
+        startLoopIfNeeded();
+      }
+    };
+
+    window.addEventListener("gamepadconnected", handleConnect);
+    window.addEventListener("gamepaddisconnected", handleDisconnect);
+    window.addEventListener("mousemove", clearGamepadMode, { passive: true });
+    document.addEventListener("visibilitychange", handleVisibility);
+    startLoopIfNeeded();
 
     return () => {
-      cancelAnimationFrame(rafId);
+      stopLoop();
       window.removeEventListener("gamepadconnected", handleConnect);
       window.removeEventListener("gamepaddisconnected", handleDisconnect);
       window.removeEventListener("mousemove", clearGamepadMode);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 

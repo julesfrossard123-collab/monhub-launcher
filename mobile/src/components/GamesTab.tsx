@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
-  Check,
   Clock,
   Cloud,
-  Copy,
   Download,
-  ExternalLink,
   Gamepad2,
   HardDrive,
   Loader2,
@@ -17,11 +14,6 @@ import {
   X,
 } from "lucide-react";
 import type { RemoteApiClient } from "../api/remoteClient";
-import {
-  checkMoonlightInstalled,
-  openMoonlightApp,
-  type MoonlightCheckResult,
-} from "../plugins/cloudLauncher";
 import type {
   CloudGamingStatus,
   ConnectionRoute,
@@ -34,6 +26,7 @@ interface GamesTabProps {
   client: RemoteApiClient | null;
   route: ConnectionRoute;
   gamepadConnected: boolean;
+  onStartCloudStream: (title: string) => void;
   onModalStateChange?: (open: boolean, closeFn?: () => void) => void;
 }
 
@@ -63,8 +56,9 @@ function formatBytes(bytes: number): string {
 
 export function GamesTab({
   client,
-  route,
+  route: _route,
   gamepadConnected,
+  onStartCloudStream,
   onModalStateChange,
 }: GamesTabProps) {
   const [subTab, setSubTab] = useState<"installed" | "uninstalled">("installed");
@@ -77,15 +71,12 @@ export function GamesTab({
   const [sortBy, setSortBy] = useState<"playtime" | "name">("playtime");
 
   const [cloudStatus, setCloudStatus] = useState<CloudGamingStatus | null>(null);
-  const [startingCloud, setStartingCloud] = useState(false);
-  const [moonlightInfo, setMoonlightInfo] = useState<MoonlightCheckResult>({ installed: false });
 
   const [selectedGame, setSelectedGame] = useState<RemoteGameItem | null>(null);
   const [launchingMode, setLaunchingMode] = useState<"cloud" | "pc" | null>(null);
   const [bannerMessage, setBannerMessage] = useState<{ text: string; isError?: boolean } | null>(
     null
   );
-  const [copiedHost, setCopiedHost] = useState(false);
 
   // Track active Steam remote downloads (appId -> progress)
   const [trackedInstalls, setTrackedInstalls] = useState<Record<string, SteamInstallProgress>>({});
@@ -110,14 +101,12 @@ export function GamesTab({
     if (!client) return;
     setLoading(true);
     try {
-      const [gList, cloud, ml] = await Promise.all([
+      const [gList, cloud] = await Promise.all([
         client.getGames(),
         client.getCloudStatus().catch(() => null),
-        checkMoonlightInstalled(),
       ]);
       setGames(gList);
       setCloudStatus(cloud);
-      setMoonlightInfo(ml);
     } catch (err) {
       showToast(`Erreur chargement jeux : ${err instanceof Error ? err.message : String(err)}`, true);
     } finally {
@@ -187,14 +176,12 @@ export function GamesTab({
     setRescanning(true);
     try {
       if (subTab === "installed") {
-        const [gList, cloud, ml] = await Promise.all([
+        const [gList, cloud] = await Promise.all([
           client.rescanGames(),
           client.getCloudStatus().catch(() => null),
-          checkMoonlightInstalled(),
         ]);
         setGames(gList);
         setCloudStatus(cloud);
-        setMoonlightInfo(ml);
       } else {
         const uList = await client.rescanUninstalledGames();
         setUninstalled(uList);
@@ -206,74 +193,17 @@ export function GamesTab({
     }
   };
 
-  const handleStartSunshine = async () => {
-    if (!client || startingCloud) return;
-    setStartingCloud(true);
-    try {
-      const next = await client.startCloudHost();
-      setCloudStatus(next);
-      showToast(
-        next.running
-          ? `${next.provider === "apollo" ? "Apollo" : "Sunshine"} démarré sur ton PC !`
-          : "Démarrage demandé sur le PC..."
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), true);
-    } finally {
-      setStartingCloud(false);
-    }
-  };
-
-  const handleOpenMoonlight = async () => {
-    const res = await openMoonlightApp();
-    if (!res.installed) {
-      showToast("Play Store ouvert pour installer Moonlight (gratuit).");
-    }
-  };
-
-  const preferredHostIp =
-    route === "tailscale"
-      ? cloudStatus?.tailscaleIp || cloudStatus?.lanIp || null
-      : cloudStatus?.lanIp || cloudStatus?.tailscaleIp || null;
-
-  const handleCopyHostIp = async () => {
-    if (!preferredHostIp) return;
-    try {
-      await navigator.clipboard.writeText(preferredHostIp);
-      setCopiedHost(true);
-      showToast(`IP hôte (${preferredHostIp}) copiée pour Moonlight !`);
-      window.setTimeout(() => setCopiedHost(false), 2000);
-    } catch {
-      showToast(`Adresse hôte Moonlight : ${preferredHostIp}`);
-    }
-  };
-
   const handleLaunchGame = async (game: RemoteGameItem, cloudMode: boolean) => {
     if (!client || launchingMode) return;
     setLaunchingMode(cloudMode ? "cloud" : "pc");
     try {
       const res = await client.launchGame(game.gameId, cloudMode);
       setCloudStatus(res.cloud);
+      setSelectedGame(null);
       if (cloudMode) {
-        if (!res.cloud.installed) {
-          showToast(
-            `${game.name} lancé sur le PC ! Installe Sunshine dans MonHub PC (Paramètres) pour le streamer dans Moonlight.`,
-            true
-          );
-          setSelectedGame(null);
-          return;
-        }
-        showToast(`${game.name} lancé sur le PC — ouverture de Moonlight...`);
-        setSelectedGame(null);
-        window.setTimeout(async () => {
-          const ml = await openMoonlightApp();
-          if (!ml.installed) {
-            showToast("Installe Moonlight depuis le Play Store pour streamer le jeu !");
-          }
-        }, 650);
+        onStartCloudStream(game.name);
       } else {
         showToast(`${game.name} lancé sur l'écran de ton PC !`);
-        setSelectedGame(null);
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), true);
@@ -365,7 +295,7 @@ export function GamesTab({
         </div>
       )}
 
-      {/* Cloud Gaming Readiness Banner */}
+      {/* Native MonHub Cloud Gaming Banner */}
       <section className="rounded-3xl border border-indigo-500/25 bg-gradient-to-br from-indigo-950/50 via-[#101526] to-[#0b0e18] p-4 shadow-lg">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -374,21 +304,17 @@ export function GamesTab({
             </div>
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-sm font-black text-white">Cloud Gaming PC</h2>
+                <h2 className="text-sm font-black text-white">MonHub Cloud (Intégré)</h2>
                 <span
                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                    cloudStatus?.running
+                    cloudStatus?.ready
                       ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35"
-                      : cloudStatus?.installed
-                        ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35"
-                        : "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/35"
+                      : "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/35"
                   }`}
                 >
-                  {cloudStatus?.running
-                    ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} prêt`
-                    : cloudStatus?.installed
-                      ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} arrêté`
-                      : "Sunshine à installer sur PC"}
+                  {cloudStatus?.ready
+                    ? `Prêt • ${cloudStatus.hwEncoder}`
+                    : "FFmpeg requis sur le PC"}
                 </span>
                 {gamepadConnected && (
                   <span className="flex items-center gap-1 rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-200">
@@ -397,60 +323,22 @@ export function GamesTab({
                 )}
               </div>
               <p className="mt-0.5 text-[11px] text-slate-400">
-                {cloudStatus?.running
-                  ? "Clique sur un jeu pour le lancer sur ton PC et le streamer en 60 FPS avec ta manette."
-                  : cloudStatus?.installed
-                    ? "Démarre Sunshine en un tap pour streamer tes jeux dans Moonlight."
-                    : "Ouvre MonHub PC → Paramètres → Application Mobile → Installer Sunshine (1 clic)."}
+                Clique sur un jeu pour le lancer sur ton PC et y jouer directement ici en 60 FPS +
+                son + manette, sans aucune appli externe.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {cloudStatus?.installed && !cloudStatus.running && (
-              <button
-                type="button"
-                data-focusable="true"
-                disabled={startingCloud}
-                onClick={handleStartSunshine}
-                className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white active:scale-95 disabled:opacity-50"
-              >
-                {startingCloud ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Play className="h-3.5 w-3.5" />
-                )}
-                Démarrer {cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"}
-              </button>
-            )}
-
-            <button
-              type="button"
-              data-focusable="true"
-              onClick={handleOpenMoonlight}
-              className="flex items-center gap-1.5 rounded-xl border border-indigo-400/40 bg-indigo-500/20 px-3 py-2 text-xs font-bold text-indigo-100 active:scale-95"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              {moonlightInfo.installed ? `Ouvrir ${moonlightInfo.appName || "Moonlight"}` : "Installer Moonlight"}
-            </button>
-
-            {preferredHostIp && (
-              <button
-                type="button"
-                data-focusable="true"
-                onClick={handleCopyHostIp}
-                className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 font-mono text-[11px] font-semibold text-slate-200 active:scale-95"
-                title="Copier l'IP du PC à saisir une seule fois dans Moonlight"
-              >
-                {copiedHost ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-400" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5 text-slate-400" />
-                )}
-                {preferredHostIp}
-              </button>
-            )}
-          </div>
+          <button
+            type="button"
+            data-focusable="true"
+            disabled={!cloudStatus?.ready}
+            onClick={() => onStartCloudStream(`Bureau — ${cloudStatus?.pcName || "MonHub PC"}`)}
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-violet-600 px-3.5 py-2.5 text-xs font-black text-white shadow-lg shadow-indigo-600/25 active:scale-95 disabled:opacity-40"
+          >
+            <Play className="h-3.5 w-3.5" />
+            Streamer le Bureau PC
+          </button>
         </div>
       </section>
 

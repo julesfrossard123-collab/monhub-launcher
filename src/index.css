@@ -1021,3 +1021,12 @@ body.gamepad-active .box-slot:focus .box-3d,
   transform-style: preserve-3d;
   will-change: transform;
 }
+
+
+/* Pause all infinite CSS animations when MonHub is minimized or hidden in System Tray (0% idle GPU) */
+body.window-hidden *,
+body.window-hidden *::before,
+body.window-hidden *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

@@ -38,6 +38,7 @@ interface VinylTurntableProps {
   onSeek: (secs: number) => void;
   onToggleLike?: () => void;
   onLaunchApp: (service: "spotify" | "deezer") => void;
+  gameModeActive?: boolean;
 }
 
 function formatTime(secs: number): string {
@@ -64,6 +65,7 @@ export function VinylTurntable({
   onSeek,
   onToggleLike,
   onLaunchApp,
+  gameModeActive = false,
 }: VinylTurntableProps) {
   const volTimerRef = useRef<number | null>(null);
   const [rpm, setRpm] = useState<33 | 45>(33);
@@ -133,19 +135,32 @@ export function VinylTurntable({
 
       {/* ==================================================================== */}
       {/* UPPER CENTERPIECE: FULL-BLEED THREE.JS PBR 3D STUDIO MK-V TURNTABLE  */}
+      {/* Unmounted completely in Mode Jeu to free 100% of WebGL VRAM & GPU!   */}
       {/* ==================================================================== */}
-      <Turntable3DScene
-        isPlaying={isPlaying}
-        hasRecord={hasRecord}
-        rpm={rpm}
-        progressRatio={progressRatio}
-        accentColor={accentColor}
-        labelArtwork={labelArtwork}
-        trackTitle={nowPlaying?.title}
-        vinylTransitionPhase={vinylTransitionPhase}
-        onTogglePlayPause={() => onMediaCommand("play_pause")}
-        onSelectRpm={setRpm}
-      />
+      {gameModeActive ? (
+        <div className="flex flex-col items-center justify-center gap-2 px-6 py-8 text-center">
+          <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 py-1 text-[11px] font-black uppercase tracking-wider text-emerald-300">
+            Mode Jeu Actif • Rendu 3D WebGL coupé (0 Mo VRAM)
+          </span>
+          <p className="text-xs text-slate-400">
+            Le tourne-disque 3D est totalement déchargé de ta carte graphique pour maximiser les FPS
+            de tes jeux. Les contrôles audio restent disponibles ci-dessous.
+          </p>
+        </div>
+      ) : (
+        <Turntable3DScene
+          isPlaying={isPlaying}
+          hasRecord={hasRecord}
+          rpm={rpm}
+          progressRatio={progressRatio}
+          accentColor={accentColor}
+          labelArtwork={labelArtwork}
+          trackTitle={nowPlaying?.title}
+          vinylTransitionPhase={vinylTransitionPhase}
+          onTogglePlayPause={() => onMediaCommand("play_pause")}
+          onSelectRpm={setRpm}
+        />
+      )}
 
       {/* ==================================================================== */}
       {/* INTEGRATED LOWER HI-FI AMPLIFIER CONSOLE BAR                         */}

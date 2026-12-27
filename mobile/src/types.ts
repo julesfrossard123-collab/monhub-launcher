@@ -132,15 +132,25 @@ export interface SteamInstallProgress {
 }
 
 export interface CloudGamingStatus {
-  installed: boolean;
-  provider: "apollo" | "sunshine" | "none";
-  exePath?: string | null;
-  running: boolean;
-  webUiUrl: string;
+  ready: boolean;
+  engine: string;
+  ffmpegAvailable: boolean;
+  hwEncoder: string;
+  vigemInstalled: boolean;
+  activeSessions: number;
   lanIp?: string | null;
   tailscaleIp?: string | null;
-  vigemInstalled: boolean;
   pcName: string;
+}
+
+export interface CloudOfferResponse {
+  sessionId: string;
+  sdp: string;
+  encoder: string;
+  vigemActive: boolean;
+  width: number;
+  height: number;
+  fps: number;
 }
 
 export interface LaunchGameResponse {

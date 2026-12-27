@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { applyOutputSink } from "./AudioSettingsSection";
 import type { MediaProbeResult, MovieEntry, VideoWatchProgress } from "../types";
 
 interface VideoPlayerModalProps {
@@ -75,6 +76,16 @@ export function VideoPlayerModal({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [showControls, setShowControls] = useState(true);
   const [openMenu, setOpenMenu] = useState<"audio" | "sub" | null>(null);
+
+  // Route video audio to the launcher's chosen output device (Settings -> Audio & Micro)
+  useEffect(() => {
+    const syncSink = () => {
+      applyOutputSink(videoRef.current);
+    };
+    syncSink();
+    window.addEventListener("monhub-audio-devices-changed", syncSink);
+    return () => window.removeEventListener("monhub-audio-devices-changed", syncSink);
+  }, [movie.filePath]);
 
   // Initialize media server registration + ffprobe track inspection
   useEffect(() => {

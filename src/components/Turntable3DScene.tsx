@@ -536,7 +536,7 @@ export function Turntable3DScene(props: Turntable3DSceneProps) {
       alpha: true,
       powerPreference: "high-performance",
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
     renderer.setSize(width, height);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -1467,7 +1467,11 @@ export function Turntable3DScene(props: Turntable3DSceneProps) {
     // ========================================================================
     let rafId = 0;
     let lastTime = performance.now();
+    let lastRenderTime = 0;
     let lastVuDraw = 0;
+
+    // Pre-allocated vectors to avoid per-frame GC allocations
+    const vinylRestPos = new THREE.Vector3(PX, 0.333, PZ);
 
     // Smooth damped animation state
     let currentArmYaw = 0;
@@ -1486,9 +1490,21 @@ export function Turntable3DScene(props: Turntable3DSceneProps) {
         return;
       }
 
+      const p = propsRef.current;
+      const isIdle =
+        !p.isPlaying &&
+        Math.abs(spinVelocity) < 0.002 &&
+        transitionRef.current.phase === "idle" &&
+        !draggingRef.current.active;
+      // Cap at ~60 FPS when spinning/interacting, and drop to ~12 FPS when paused & idle!
+      const minFrameMs = isIdle ? 80 : 16;
+      if (now - lastRenderTime < minFrameMs) {
+        return;
+      }
+      lastRenderTime = now;
+
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
-      const p = propsRef.current;
 
       // 1. Realistic direct-drive quartz platter torque & angular velocity
       const targetRadPerSec = p.isPlaying ? (p.rpm === 45 ? 2.45 : 1.82) : 0;
@@ -1515,7 +1531,7 @@ export function Turntable3DScene(props: Turntable3DSceneProps) {
           vinylMotionGroup.position.set(PX + rem * 1.65, 0.333 + rem * 2.15, PZ + rem * 1.05);
           vinylMotionGroup.rotation.set(rem * 0.42, 0, -rem * 0.22);
         } else {
-          vinylMotionGroup.position.lerp(new THREE.Vector3(PX, 0.333, PZ), Math.min(1, dt * 14));
+          vinylMotionGroup.position.lerp(vinylRestPos, Math.min(1, dt * 14));
           vinylMotionGroup.rotation.x += (0 - vinylMotionGroup.rotation.x) * Math.min(1, dt * 14);
           vinylMotionGroup.rotation.z += (0 - vinylMotionGroup.rotation.z) * Math.min(1, dt * 14);
         }

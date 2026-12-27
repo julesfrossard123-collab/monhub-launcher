@@ -32,6 +32,7 @@ import {
 } from "lucide-react";
 import { api } from "../api";
 import { getBrowserMeta } from "../browsers";
+import { AudioSettingsSection } from "./AudioSettingsSection";
 import { MobileCompanionSection } from "./MobileCompanionSection";
 import {
   BUILTIN_THEMES,
@@ -1428,8 +1429,11 @@ export function SettingsView({
         </div>
       </section>
 
+      {/* 2. AUDIO & MICRO DU LAUNCHER                                          */}
+      <AudioSettingsSection onNotify={onNotify} />
+
       {/* ===================================================================== */}
-      {/* 2. MOBILE COMPANION SERVER & QR PAIRING (ANDROID)                     */}
+      {/* 3. MOBILE COMPANION SERVER & QR PAIRING (ANDROID)                     */}
       {/* ===================================================================== */}
       <MobileCompanionSection onNotify={onNotify} />
 

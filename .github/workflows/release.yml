@@ -34,7 +34,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "MonHub Launcher ${{ github.ref_name }}"
-          releaseBody: "MonHub Launcher v0.5.0 — Cloud Gaming Personnel (Sunshine/Apollo ↔ Moonlight avec manette Bluetooth), bibliothèque de jeux PC & installations Steam à distance sur Android, auto-mise à jour intégrée de l'APK directement depuis GitHub, et correctifs de stabilité PC & Mobile."
+          releaseBody: "MonHub Launcher v0.6.0 — MonHub Cloud 100 % intégré (streaming WebRTC 60 FPS + audio WASAPI + manette Bluetooth/tactile sans Sunshine ni Moonlight), Mode Jeu Console (gel sans perte des apps d'arrière-plan, purge RAM WebView2, coupe WebGL 3D & mise en pause auto du serveur mobile sur PC), et grosse optimisation CPU/GPU/RAM."
           releaseDraft: false
           prerelease: false
 

@@ -5,11 +5,9 @@ import {
   Cloud,
   Copy,
   Download,
-  ExternalLink,
   Gamepad2,
   Globe,
   Loader2,
-  Play,
   QrCode,
   RefreshCw,
   Shield,
@@ -48,42 +46,16 @@ export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps
     }
   }, [onNotify]);
 
-  const handleInstallSunshine = async () => {
+  const handleInstallVigem = async () => {
     if (cloudBusy) return;
     setCloudBusy(true);
     try {
-      const msg = await api.installSunshineHost();
+      const msg = await api.installVigemDriver();
       onNotify(msg);
     } catch (err) {
       onNotify(String(err), true);
     } finally {
       setCloudBusy(false);
-    }
-  };
-
-  const handleStartSunshine = async () => {
-    if (cloudBusy) return;
-    setCloudBusy(true);
-    try {
-      const next = await api.startCloudGamingHost();
-      setCloudStatus(next);
-      onNotify(
-        next.running
-          ? `${next.provider === "apollo" ? "Apollo" : "Sunshine"} démarré et prêt pour Moonlight !`
-          : "Démarrage demandé — clique sur Actualiser dans quelques secondes."
-      );
-    } catch (err) {
-      onNotify(String(err), true);
-    } finally {
-      setCloudBusy(false);
-    }
-  };
-
-  const handleOpenSunshineUi = async () => {
-    try {
-      await api.openSunshineWebUi();
-    } catch (err) {
-      onNotify(String(err), true);
     }
   };
 
@@ -452,7 +424,7 @@ export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps
             </div>
           )}
 
-          {/* Cloud Gaming Host Card (Sunshine / Apollo + Moonlight) */}
+          {/* Native MonHub Cloud Gaming Card (Zero Third-Party Apps!) */}
           <div className="rounded-2xl border border-indigo-500/25 bg-gradient-to-br from-indigo-950/35 via-[#0d1220] to-[#0b0e18] p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
@@ -462,128 +434,63 @@ export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps
                 <div>
                   <div className="flex items-center gap-2">
                     <h3 className="text-sm font-bold text-white">
-                      Cloud Gaming Personnel (Sunshine / Apollo ↔ Moonlight)
+                      MonHub Cloud — Streaming PC Intégré (WebRTC)
                     </h3>
                     {cloudStatus && (
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          cloudStatus.running
+                          cloudStatus.ready
                             ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35"
-                            : cloudStatus.installed
-                              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35"
-                              : "bg-slate-700/70 text-slate-300"
+                            : "bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/35"
                         }`}
                       >
-                        {cloudStatus.running
-                          ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} actif`
-                          : cloudStatus.installed
-                            ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} arrêté`
-                            : "Non installé"}
+                        {cloudStatus.ready
+                          ? cloudStatus.activeSessions > 0
+                            ? "Stream actif"
+                            : "100 % prêt"
+                          : "FFmpeg requis"}
                       </span>
                     )}
                   </div>
                   <p className="text-[11px] text-slate-400">
-                    Streame tes jeux PC en 60 FPS faible latence sur ton téléphone avec ta manette
-                    Bluetooth via Moonlight
+                    Streame tes jeux et ton bureau PC directement dans MonHub Mobile en 60 FPS +
+                    audio + manette Bluetooth — sans aucune appli tierce
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                {cloudStatus && !cloudStatus.installed && (
-                  <button
-                    type="button"
-                    disabled={cloudBusy}
-                    onClick={handleInstallSunshine}
-                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
-                  >
-                    {cloudBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Download className="h-3.5 w-3.5" />
-                    )}
-                    Installer Sunshine (1 clic)
-                  </button>
-                )}
-
-                {cloudStatus && cloudStatus.installed && !cloudStatus.running && (
-                  <button
-                    type="button"
-                    disabled={cloudBusy}
-                    onClick={handleStartSunshine}
-                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    {cloudBusy ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Play className="h-3.5 w-3.5" />
-                    )}
-                    Démarrer {cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"}
-                  </button>
-                )}
-
-                {cloudStatus && cloudStatus.running && (
-                  <button
-                    type="button"
-                    onClick={handleOpenSunshineUi}
-                    className="flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-2 text-xs font-bold text-indigo-200 hover:bg-indigo-500/25"
-                  >
-                    <ExternalLink className="h-3.5 w-3.5" />
-                    Ouvrir l&apos;interface PIN (47990)
-                  </button>
-                )}
-              </div>
+              {cloudStatus && !cloudStatus.vigemInstalled && (
+                <button
+                  type="button"
+                  disabled={cloudBusy}
+                  onClick={handleInstallVigem}
+                  className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {cloudBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  Installer le pilote manette (ViGEmBus)
+                </button>
+              )}
             </div>
 
             {cloudStatus && (
               <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                <span className="rounded-lg bg-black/30 px-2.5 py-1">
+                  Encodeur GPU :{" "}
+                  <strong className="text-sky-300">{cloudStatus.hwEncoder}</strong>
+                </span>
                 <span className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1">
                   <Gamepad2 className="h-3.5 w-3.5 text-indigo-300" />
-                  Manette virtuelle (ViGEmBus) :{" "}
+                  Manette virtuelle Xbox (ViGEmBus) :{" "}
                   <strong
                     className={cloudStatus.vigemInstalled ? "text-emerald-300" : "text-amber-300"}
                   >
-                    {cloudStatus.vigemInstalled ? "Installée" : "Sera installée avec Sunshine"}
+                    {cloudStatus.vigemInstalled ? "Prête" : "À installer (1 clic)"}
                   </strong>
                 </span>
-                {cloudStatus.lanIp && (
-                  <button
-                    type="button"
-                    onClick={() => copyText("cloud-lan", cloudStatus.lanIp!, "IP hôte Wi-Fi")}
-                    className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1 hover:bg-white/10"
-                  >
-                    <span>
-                      Hôte Moonlight Wi-Fi :{" "}
-                      <strong className="font-mono text-sky-300">{cloudStatus.lanIp}</strong>
-                    </span>
-                    {copiedField === "cloud-lan" ? (
-                      <Check className="h-3 w-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-slate-400" />
-                    )}
-                  </button>
-                )}
-                {cloudStatus.tailscaleIp && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      copyText("cloud-ts", cloudStatus.tailscaleIp!, "IP hôte Tailscale")
-                    }
-                    className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1 hover:bg-white/10"
-                  >
-                    <span>
-                      Hôte 4G/5G (Tailscale) :{" "}
-                      <strong className="font-mono text-emerald-300">
-                        {cloudStatus.tailscaleIp}
-                      </strong>
-                    </span>
-                    {copiedField === "cloud-ts" ? (
-                      <Check className="h-3 w-3 text-emerald-400" />
-                    ) : (
-                      <Copy className="h-3 w-3 text-slate-400" />
-                    )}
-                  </button>
-                )}
               </div>
             )}
           </div>

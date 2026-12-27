@@ -385,15 +385,26 @@ export interface MusicTrackItem {
 }
 
 export interface CloudGamingStatus {
-  installed: boolean;
-  provider: "apollo" | "sunshine" | "none";
-  exePath?: string | null;
-  running: boolean;
-  webUiUrl: string;
+  ready: boolean;
+  engine: string;
+  ffmpegAvailable: boolean;
+  hwEncoder: string;
+  vigemInstalled: boolean;
+  activeSessions: number;
   lanIp?: string | null;
   tailscaleIp?: string | null;
-  vigemInstalled: boolean;
   pcName: string;
+}
+
+export interface GameModeStatus {
+  active: boolean;
+  autoByCloud: boolean;
+  suspendedCount: number;
+  suspendedApps: string[];
+  freedRamMb: number;
+  powerPlanBoosted: boolean;
+  fullscreenConsole: boolean;
+  remoteServerPaused?: boolean;
 }
 
 export type ActiveTab =

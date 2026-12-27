@@ -2019,7 +2019,16 @@ try {
 /// Fuses Spotify Connect Web API (exact ms, zero PowerShell overhead when connected)
 /// with native Windows SMTC (zero-config fallback for Spotify Free, Deezer Desktop, browsers).
 pub fn get_now_playing() -> Option<MusicNowPlaying> {
-    let spotify_candidate = if load_config().spotify_access_token.is_some() {
+    let apps = detect_music_apps();
+    let has_spotify_token = load_config().spotify_access_token.is_some();
+
+    // Fast path: if no music app is running and no Spotify OAuth token is configured,
+    // return immediately in <0.2ms without ever spawning PowerShell or curl!
+    if !apps.spotify_running && !apps.deezer_running && !has_spotify_token {
+        return None;
+    }
+
+    let spotify_candidate = if has_spotify_token {
         get_spotify_now_playing_api()
     } else {
         None
@@ -2031,9 +2040,12 @@ pub fn get_now_playing() -> Option<MusicNowPlaying> {
         }
     }
 
-    if let Some(smtc) = get_smtc_now_playing() {
-        if smtc.is_playing || spotify_candidate.is_none() {
-            return Some(smtc);
+    // Only invoke PowerShell WinRT SMTC when Spotify or Deezer desktop is actually running
+    if apps.spotify_running || apps.deezer_running {
+        if let Some(smtc) = get_smtc_now_playing() {
+            if smtc.is_playing || spotify_candidate.is_none() {
+                return Some(smtc);
+            }
         }
     }
 

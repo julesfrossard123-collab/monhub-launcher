@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Compass,
   DownloadCloud,
@@ -42,6 +43,7 @@ import type {
   DriveInfo,
   FreeGameOffer,
   GameEntry,
+  GameModeStatus,
   ModEntry,
   ModGameProfile,
   MovieEntry,
@@ -111,6 +113,16 @@ export function App() {
   const [previewAppearance, setPreviewAppearance] = useState<AppearanceConfig | null>(null);
   const [chameleonHex, setChameleonHex] = useState<string | null>(null);
   const [spotlightCoverUrl, setSpotlightCoverUrl] = useState<string | null>(null);
+  const [gameMode, setGameMode] = useState<GameModeStatus>({
+    active: false,
+    autoByCloud: false,
+    suspendedCount: 0,
+    suspendedApps: [],
+    freedRamMb: 0,
+    powerPlanBoosted: false,
+    fullscreenConsole: false,
+  });
+  const [togglingGameMode, setTogglingGameMode] = useState(false);
   const startupAppliedRef = useRef(false);
 
   const savedAppearance = useMemo(() => resolveAppearance(config), [config]);
@@ -129,9 +141,9 @@ export function App() {
     }
   }, [activeTab]);
 
-  // Mode Caméléon: extract vibrant accent from active artwork (hovered game cover or playing music)
+  // Mode Caméléon: extract vibrant accent from active artwork (paused in Mode Jeu to save CPU/canvas)
   useEffect(() => {
-    if (!liveAppearance.chameleonMode) {
+    if (!liveAppearance.chameleonMode || gameMode.active) {
       setChameleonHex(null);
       return;
     }
@@ -152,7 +164,13 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [liveAppearance.chameleonMode, activeTab, spotlightCoverUrl, nowPlaying?.thumbnailDataUrl]);
+  }, [
+    liveAppearance.chameleonMode,
+    gameMode.active,
+    activeTab,
+    spotlightCoverUrl,
+    nowPlaying?.thumbnailDataUrl,
+  ]);
 
   // Apply live appearance & dynamic Tailwind v4 RGB accent ramp to DOM
   useEffect(() => {
@@ -306,9 +324,13 @@ export function App() {
       setVideoProgress(progressMap);
       setAppVersion(version);
       resolveMissingCovers(scannedGames);
-      refreshFreeGames();
-      refreshModProfiles();
-      refreshFriends(cfg.steamApiKey || undefined, cfg.steamId || undefined);
+
+      // Stagger secondary background tab scans slightly so startup stays snappy & low-CPU
+      window.setTimeout(() => {
+        refreshFreeGames();
+        refreshModProfiles();
+        refreshFriends(cfg.steamApiKey || undefined, cfg.steamId || undefined);
+      }, 1500);
 
       // Silent background update check at startup (uses configured URL or default GitHub Releases)
       api
@@ -347,11 +369,22 @@ export function App() {
     }
   }, []);
 
+  // Pause all CSS animations when hidden/minimized to tray (drops idle GPU to ~0%)
+  useEffect(() => {
+    const syncVisibilityClass = () => {
+      document.body.classList.toggle("window-hidden", document.hidden);
+    };
+    syncVisibilityClass();
+    document.addEventListener("visibilitychange", syncVisibilityClass);
+    return () => document.removeEventListener("visibilitychange", syncVisibilityClass);
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     let inFlight = false;
     const poll = async () => {
-      if (inFlight) return;
+      // Never poll music or spawn processes when hidden in Tray, or in Mode Jeu outside Music tab!
+      if (inFlight || document.hidden || (gameMode.active && activeTab !== "music")) return;
       inFlight = true;
       try {
         const [np, st] = await Promise.all([
@@ -369,12 +402,17 @@ export function App() {
       }
     };
     poll();
-    const interval = window.setInterval(poll, activeTab === "music" ? 2500 : 5000);
+    const onVis = () => {
+      if (!document.hidden) poll();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    const interval = window.setInterval(poll, activeTab === "music" ? 3000 : 8000);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
       window.clearInterval(interval);
     };
-  }, [activeTab]);
+  }, [activeTab, gameMode.active]);
 
   const handleSeekMusic = async (positionSecs: number) => {
     try {
@@ -581,16 +619,19 @@ export function App() {
       if (now - lastSync < 2500) return;
       lastSync = now;
       try {
-        const [scannedGames, scannedUninstalled, driveList, progressMap] = await Promise.all([
-          api.scanGames(),
-          api.scanUninstalledGames(),
-          api.getDrivesInfo().catch(() => [] as DriveInfo[]),
-          api.getVideoProgressMap().catch(() => ({} as Record<string, VideoWatchProgress>)),
-        ]);
+        const [scannedGames, scannedUninstalled, driveList, progressMap, gmStatus] =
+          await Promise.all([
+            api.scanGames(),
+            api.scanUninstalledGames(),
+            api.getDrivesInfo().catch(() => [] as DriveInfo[]),
+            api.getVideoProgressMap().catch(() => ({} as Record<string, VideoWatchProgress>)),
+            api.getGameModeStatus().catch(() => null),
+          ]);
         setGames(scannedGames);
         setUninstalledGames(scannedUninstalled);
         setDrives(driveList);
         setVideoProgress(progressMap);
+        if (gmStatus) setGameMode(gmStatus);
         resolveMissingCovers(scannedGames);
       } catch {
         // stay silent on focus refresh
@@ -604,6 +645,20 @@ export function App() {
     try {
       await api.launchGame(game.launchTarget, game.launchType);
       showToast(`Lancement de ${game.name}...`);
+      // In PC Mode Jeu: keep 3D game box animations active right up until the game launches,
+      // then auto-minimize MonHub so `document.hidden` freezes ALL CSS/3D animations (0% GPU/CPU while playing)!
+      if (gameMode.active && !gameMode.autoByCloud) {
+        window.setTimeout(() => {
+          getCurrentWindow()
+            .minimize()
+            .then(() => {
+              window.setTimeout(() => {
+                api.trimLauncherMemory().catch(() => {});
+              }, 350);
+            })
+            .catch(() => {});
+        }, 850);
+      }
     } catch (err) {
       showToast(String(err), true);
     }
@@ -973,14 +1028,50 @@ export function App() {
     }
   };
 
+  const handleToggleGameMode = useCallback(async () => {
+    if (togglingGameMode) return;
+    const nextEnable = !gameMode.active;
+    setTogglingGameMode(true);
+    try {
+      const next = await api.toggleGameMode(nextEnable, true);
+      setGameMode(next);
+      if (next.active) {
+        const parts: string[] = [];
+        if (next.suspendedCount > 0) {
+          parts.push(`${next.suspendedCount} processus gelés`);
+        }
+        if (next.freedRamMb > 0) {
+          parts.push(`${next.freedRamMb} Mo libérés`);
+        }
+        if (next.powerPlanBoosted) {
+          parts.push("Performances élevées");
+        }
+        if (next.remoteServerPaused) {
+          parts.push("serveur mobile en pause");
+        }
+        showToast(
+          `Mode Jeu activé${parts.length > 0 ? ` : ${parts.join(" • ")}` : " (plein écran console)"} !`
+        );
+      } else {
+        showToast(
+          "Mode Jeu désactivé — apps, profil Windows, animations 3D et serveur mobile restaurés."
+        );
+      }
+    } catch (err) {
+      showToast(`Erreur Mode Jeu : ${String(err)}`, true);
+    } finally {
+      setTogglingGameMode(false);
+    }
+  }, [gameMode.active, togglingGameMode, showToast]);
+
   const onlineFriendsCount = steamFriends.filter(
     (f) => f.personaState > 0 || Boolean(f.gameExtraInfo)
   ).length;
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden">
-      {/* Living Ambient Backdrop: Image / GIF / Video Wallpaper + Animated Effects */}
-      <AmbientBackdrop appearance={liveAppearance} />
+      {/* Living Ambient Backdrop: Image / GIF / Video Wallpaper + Animated Effects (effects paused in Mode Jeu) */}
+      <AmbientBackdrop appearance={liveAppearance} gameModeActive={gameMode.active} />
 
       {/* Frameless Integrated Custom TitleBar & Top Navigation */}
       <TitleBar
@@ -998,6 +1089,9 @@ export function App() {
         hasUpdateAvailable={Boolean(availableUpdate)}
         tabOrder={liveAppearance.tabOrder}
         hiddenTabs={liveAppearance.hiddenTabs}
+        gameMode={gameMode}
+        togglingGameMode={togglingGameMode}
+        onToggleGameMode={handleToggleGameMode}
       />
 
       {/* Full-Width Main Content */}
@@ -1118,6 +1212,7 @@ export function App() {
             onRefreshStatus={refreshMusicNow}
             onRefreshConfig={refreshConfig}
             onNotify={showToast}
+            gameModeActive={gameMode.active}
           />
         )}
 

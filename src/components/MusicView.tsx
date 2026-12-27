@@ -53,6 +53,7 @@ interface MusicViewProps {
   onRefreshStatus: () => void;
   onRefreshConfig?: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
+  gameModeActive?: boolean;
 }
 
 const SPOTIFY_REDIRECT_URI = "http://127.0.0.1:43821/callback";
@@ -162,6 +163,7 @@ export function MusicView({
   onRefreshStatus,
   onRefreshConfig,
   onNotify,
+  gameModeActive = false,
 }: MusicViewProps) {
   // Spotify OAuth & Library state
   const [auth, setAuth] = useState<SpotifyAuthStatus>({ connected: false });
@@ -616,8 +618,8 @@ export function MusicView({
 
   return (
     <div className="relative flex flex-col gap-5 pb-12">
-      {/* Dynamic Ambient Listening Room Aura synced to current album cover! */}
-      {nowPlaying?.thumbnailDataUrl && (
+      {/* Dynamic Ambient Listening Room Aura synced to current album cover! (Disabled in Mode Jeu) */}
+      {!gameModeActive && nowPlaying?.thumbnailDataUrl && (
         <div
           aria-hidden="true"
           className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-28 transition-opacity duration-1000"
@@ -821,6 +823,7 @@ export function MusicView({
         onSeek={handleSeek}
         onToggleLike={handleToggleLikeWithLibrarySync}
         onLaunchApp={(svc) => onLaunchApp(svc)}
+        gameModeActive={gameModeActive}
       />
 
       {/* ==================================================================== */}

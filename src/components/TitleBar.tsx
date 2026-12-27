@@ -15,9 +15,10 @@ import {
   Square,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { getBrowserMeta } from "../browsers";
-import type { ActiveTab } from "../types";
+import type { ActiveTab, GameModeStatus } from "../types";
 
 interface TitleBarProps {
   activeTab: ActiveTab;
@@ -34,6 +35,9 @@ interface TitleBarProps {
   hasUpdateAvailable: boolean;
   tabOrder?: ActiveTab[];
   hiddenTabs?: ActiveTab[];
+  gameMode: GameModeStatus;
+  togglingGameMode: boolean;
+  onToggleGameMode: () => void;
 }
 
 export function TitleBar({
@@ -51,6 +55,9 @@ export function TitleBar({
   hasUpdateAvailable,
   tabOrder,
   hiddenTabs,
+  gameMode,
+  togglingGameMode,
+  onToggleGameMode,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const browser = getBrowserMeta(browserId);
@@ -189,6 +196,40 @@ export function TitleBar({
             />
           </div>
         )}
+
+        {/* Mode Jeu (SteamOS / Console Performance Boost) — 100% manette & souris */}
+        <button
+          type="button"
+          data-gamepad-focusable="true"
+          disabled={togglingGameMode}
+          onClick={onToggleGameMode}
+          onDoubleClick={(e) => e.stopPropagation()}
+          title={
+            gameMode.active
+              ? `Mode Jeu ACTIF (${gameMode.suspendedCount} processus gelés, ${gameMode.freedRamMb} Mo libérés) — Cliquer pour restaurer Windows`
+              : "Activer le Mode Jeu : gèle les apps inutiles, libère la RAM, plan Performances élevées et plein écran console"
+          }
+          className={`flex h-8 items-center gap-1.5 rounded-xl border px-3 text-xs font-black transition-all active:scale-95 disabled:opacity-50 ${
+            gameMode.active
+              ? "border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-[0_0_16px_rgba(16,185,129,0.35)]"
+              : "border-amber-400/30 bg-amber-500/10 text-amber-200 hover:border-amber-400/60 hover:bg-amber-500/20"
+          }`}
+        >
+          <Zap
+            className={`h-3.5 w-3.5 ${
+              gameMode.active ? "fill-emerald-300 text-emerald-300 animate-pulse" : "text-amber-300"
+            }`}
+          />
+          <span className="hidden sm:inline">
+            {togglingGameMode
+              ? "Optimisation..."
+              : gameMode.active
+                ? gameMode.freedRamMb > 0
+                  ? `Mode Jeu • ${gameMode.freedRamMb} Mo`
+                  : "Mode Jeu ACTIF"
+                : "Mode Jeu"}
+          </span>
+        </button>
 
         <button
           onClick={onRefresh}

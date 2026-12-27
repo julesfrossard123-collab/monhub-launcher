@@ -7,6 +7,7 @@ import type {
   DriveInfo,
   FreeGameOffer,
   GameEntry,
+  GameModeStatus,
   MediaProbeResult,
   ModGameProfile,
   MovieEntry,
@@ -262,9 +263,11 @@ export const api = {
   configureRemoteFirewall: (port: number) =>
     invoke<string>("configure_remote_firewall", { port }),
   getCloudGamingStatus: () => invoke<CloudGamingStatus>("get_cloud_gaming_status"),
-  startCloudGamingHost: () => invoke<CloudGamingStatus>("start_cloud_gaming_host"),
-  installSunshineHost: () => invoke<string>("install_sunshine_host"),
-  openSunshineWebUi: () => invoke<void>("open_sunshine_web_ui"),
+  installVigemDriver: () => invoke<string>("install_vigem_driver"),
+  getGameModeStatus: () => invoke<GameModeStatus>("get_game_mode_status"),
+  toggleGameMode: (enable: boolean, fullscreenConsole = true) =>
+    invoke<GameModeStatus>("toggle_game_mode", { enable, fullscreenConsole }),
+  trimLauncherMemory: () => invoke<number>("trim_launcher_memory"),
   getVideoProgressMap: () => invoke<Record<string, VideoWatchProgress>>("get_video_progress_map"),
   saveVideoProgress: (
     mediaId: string,

@@ -2,6 +2,7 @@ mod cloud;
 mod config;
 mod freegames;
 mod friends;
+mod gamemode;
 mod games;
 mod models;
 mod mods;
@@ -15,6 +16,7 @@ mod updater;
 use cloud::CloudGamingStatus;
 use freegames::FreeGameOffer;
 use friends::SteamFriend;
+use gamemode::GameModeStatus;
 use models::{
     AppConfig, CustomModProfile, DetectedTools, DriveInfo, GameEntry, ManualGame, ModGameProfile,
     MovieEntry, MusicAppStatus, MusicCollectionTrack, MusicNowPlaying, MusicTrackItem,
@@ -750,20 +752,46 @@ async fn get_cloud_gaming_status() -> Result<CloudGamingStatus, String> {
 }
 
 #[tauri::command]
-async fn start_cloud_gaming_host() -> Result<CloudGamingStatus, String> {
-    tauri::async_runtime::spawn_blocking(cloud::start_cloud_host)
-        .await
-        .map_err(|e| format!("Erreur démarrage Cloud Gaming : {}", e))?
+fn trim_launcher_memory() -> u64 {
+    gamemode::trim_launcher_memory()
 }
 
 #[tauri::command]
-fn install_sunshine_host() -> Result<String, String> {
-    cloud::install_sunshine_host()
+fn get_game_mode_status() -> GameModeStatus {
+    gamemode::get_status()
 }
 
 #[tauri::command]
-fn open_sunshine_web_ui() -> Result<(), String> {
-    cloud::open_sunshine_web_ui()
+async fn toggle_game_mode(
+    app: tauri::AppHandle,
+    enable: bool,
+    fullscreen_console: Option<bool>,
+) -> Result<GameModeStatus, String> {
+    let want_fullscreen = fullscreen_console.unwrap_or(true);
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        if enable {
+            gamemode::enable_game_mode(false, want_fullscreen)
+        } else {
+            gamemode::disable_game_mode(false)
+        }
+    })
+    .await
+    .map_err(|e| format!("Erreur Mode Jeu : {}", e))?;
+
+    if let Some(win) = app.get_webview_window("main") {
+        if enable && want_fullscreen {
+            let _ = win.set_fullscreen(true);
+        } else if !enable {
+            let _ = win.set_fullscreen(false);
+        }
+    }
+
+    Ok(status)
+}
+
+#[tauri::command]
+fn install_vigem_driver() -> Result<String, String> {
+    cloud::install_vigem_driver()
 }
 
 #[tauri::command]
@@ -971,6 +999,8 @@ pub fn run() {
                     }
                     "tray_quit" => {
                         remote::shutdown_all_hls_sessions();
+                        cloud::shutdown_all_cloud_sessions();
+                        gamemode::disable_game_mode(false);
                         app_handle.exit(0);
                     }
                     _ => {}
@@ -1030,8 +1060,11 @@ pub fn run() {
                     if cfg.remote_server.enabled && cfg.remote_server.minimize_to_tray {
                         api.prevent_close();
                         let _ = window.hide();
+                        let _ = gamemode::trim_launcher_memory();
                     } else {
                         remote::shutdown_all_hls_sessions();
+                        cloud::shutdown_all_cloud_sessions();
+                        gamemode::disable_game_mode(false);
                     }
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
@@ -1090,9 +1123,10 @@ pub fn run() {
             regenerate_remote_token,
             configure_remote_firewall,
             get_cloud_gaming_status,
-            start_cloud_gaming_host,
-            install_sunshine_host,
-            open_sunshine_web_ui,
+            install_vigem_driver,
+            get_game_mode_status,
+            toggle_game_mode,
+            trim_launcher_memory,
             get_video_progress_map,
             save_video_progress,
             submit_feedback,

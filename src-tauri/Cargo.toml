@@ -1,6 +1,6 @@
 [package]
 name = "monhublauncher"
-version = "0.5.0"
+version = "0.6.0"
 description = "Launcher de bureau Windows moderne pour Jeux, Opera GX et Films VLC"
 authors = ["MonHub"]
 edition = "2021"
@@ -20,3 +20,7 @@ serde_json = "1"
 winreg = "0.52"
 walkdir = "2"
 dirs = "5"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+webrtc = "0.12"
+wasapi = "0.16"
+vigem-client = "0.1"

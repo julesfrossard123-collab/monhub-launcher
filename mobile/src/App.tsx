@@ -6,6 +6,7 @@ import {
   savePairingProfile,
 } from "./api/remoteClient";
 import { AppShell } from "./components/AppShell";
+import { CloudStreamPlayer } from "./components/CloudStreamPlayer";
 import { ComingSoonTab } from "./components/ComingSoonTab";
 import { GamesTab } from "./components/GamesTab";
 import { MobilePlayer } from "./components/MobilePlayer";
@@ -42,6 +43,7 @@ export function App() {
   const [mediaItems, setMediaItems] = useState<RemoteMediaItem[]>([]);
   const [loadingMedia, setLoadingMedia] = useState(false);
   const [activeVideo, setActiveVideo] = useState<RemoteMediaItem | null>(null);
+  const [cloudStreamTitle, setCloudStreamTitle] = useState<string | null>(null);
   const [pendingUpdate, setPendingUpdate] = useState<MobileUpdateInfo | null>(null);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
 
@@ -157,7 +159,7 @@ export function App() {
   };
 
   const gamepad = useMobileGamepad({
-    disabled: !profile || repairing,
+    disabled: !profile || repairing || Boolean(cloudStreamTitle),
     playerActive: Boolean(activeVideo),
     onNextTab: () =>
       setActiveTab((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) + 1) % TAB_ORDER.length]),
@@ -214,6 +216,7 @@ export function App() {
             client={client}
             route={connection.route}
             gamepadConnected={gamepad.connected}
+            onStartCloudStream={(title) => setCloudStreamTitle(title)}
             onModalStateChange={(open, closeFn) => {
               gamesModalCloseRef.current = open && closeFn ? closeFn : null;
             }}
@@ -241,6 +244,15 @@ export function App() {
           />
         )}
       </AppShell>
+
+      {cloudStreamTitle && client && (
+        <CloudStreamPlayer
+          client={client}
+          title={cloudStreamTitle}
+          initialPreset={connection.route === "lan" ? "1080p60" : "720p60"}
+          onClose={() => setCloudStreamTitle(null)}
+        />
+      )}
 
       {showUpdateModal && pendingUpdate && (
         <UpdateModal
