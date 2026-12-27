@@ -1958,25 +1958,94 @@ pub fn resolve_steam_app_name(app_id: &str) -> Result<Option<String>, String> {
     Ok(name)
 }
 
-pub fn launch_game(launch_target: &str, launch_type: &str) -> Result<(), String> {
-    if launch_type == "uri" {
-        Command::new("cmd")
-            .args(["/C", "start", "", launch_target])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(|e| format!("Impossible de lancer le jeu ({}): {}", launch_target, e))?;
+#[link(name = "shell32")]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: isize,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
+fn to_wide_null(s: &str) -> Vec<u16> {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    OsStr::new(s).encode_wide().chain(Some(0)).collect()
+}
+
+fn shell_open_with_params(target: &str, params: Option<&str>) -> Result<(), String> {
+    let op = to_wide_null("open");
+    let file = to_wide_null(target);
+    let params_wide = params.map(to_wide_null);
+    let params_ptr = params_wide
+        .as_ref()
+        .map_or(std::ptr::null(), |v| v.as_ptr());
+    let rc = unsafe {
+        ShellExecuteW(
+            0,
+            op.as_ptr(),
+            file.as_ptr(),
+            params_ptr,
+            std::ptr::null(),
+            5, // SW_SHOW
+        )
+    };
+    if rc > 32 {
         Ok(())
     } else {
-        let exe_path = Path::new(launch_target);
-        if !exe_path.exists() {
-            return Err(format!("Exécutable introuvable : {}", launch_target));
+        Err(format!("Impossible d'ouvrir {} (code {})", target, rc))
+    }
+}
+
+fn is_allowed_launch_uri(target: &str) -> bool {
+    if target.is_empty() || target.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower = target.to_ascii_lowercase();
+    const ALLOWED_SCHEMES: &[&str] = &[
+        "steam://",
+        "com.epicgames.launcher://",
+        "uplay://",
+        "battlenet://",
+        "ms-settings:",
+        "shell:appsfolder\\",
+    ];
+    if ALLOWED_SCHEMES.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    // Allow existing Windows Start Menu shortcuts (.lnk / .url)
+    let p = Path::new(target);
+    if p.is_file() {
+        if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+            let ext_lower = ext.to_ascii_lowercase();
+            return ext_lower == "lnk" || ext_lower == "url";
+        }
+    }
+    false
+}
+
+pub fn launch_game(launch_target: &str, launch_type: &str) -> Result<(), String> {
+    let trimmed = launch_target.trim();
+    if launch_type == "uri" {
+        if !is_allowed_launch_uri(trimmed) {
+            return Err(format!("Cible de lancement non autorisée : {}", trimmed));
+        }
+        shell_open_with_params(trimmed, None)
+            .map_err(|e| format!("Impossible de lancer le jeu ({}): {}", trimmed, e))
+    } else {
+        let exe_path = Path::new(trimmed);
+        if !exe_path.is_file() {
+            return Err(format!("Exécutable introuvable : {}", trimmed));
         }
         let mut cmd = Command::new(exe_path);
         if let Some(parent) = exe_path.parent() {
             cmd.current_dir(parent);
         }
         cmd.spawn()
-            .map_err(|e| format!("Impossible de lancer {} : {}", launch_target, e))?;
+            .map_err(|e| format!("Impossible de lancer {} : {}", trimmed, e))?;
         Ok(())
     }
 }
@@ -2006,6 +2075,36 @@ struct WinProcessEntry32W {
     sz_exe_file: [u16; 260],
 }
 
+#[repr(C)]
+struct StartupInfoW {
+    cb: u32,
+    lp_reserved: *mut u16,
+    lp_desktop: *mut u16,
+    lp_title: *mut u16,
+    dw_x: u32,
+    dw_y: u32,
+    dw_x_size: u32,
+    dw_y_size: u32,
+    dw_x_count_chars: u32,
+    dw_y_count_chars: u32,
+    dw_fill_attribute: u32,
+    dw_flags: u32,
+    w_show_window: u16,
+    cb_reserved2: u16,
+    lp_reserved2: *mut u8,
+    h_std_input: isize,
+    h_std_output: isize,
+    h_std_error: isize,
+}
+
+#[repr(C)]
+struct ProcessInformation {
+    h_process: isize,
+    h_thread: isize,
+    dw_process_id: u32,
+    dw_thread_id: u32,
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> isize;
@@ -2014,6 +2113,19 @@ extern "system" {
     fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> isize;
     fn GetProcessIoCounters(h_process: isize, lp_io_counters: *mut WinIoCounters) -> i32;
     fn CloseHandle(h_object: isize) -> i32;
+    fn GetLastError() -> u32;
+    fn CreateProcessW(
+        lp_application_name: *const u16,
+        lp_command_line: *mut u16,
+        lp_process_attributes: *const std::ffi::c_void,
+        lp_thread_attributes: *const std::ffi::c_void,
+        b_inherit_handles: i32,
+        dw_creation_flags: u32,
+        lp_environment: *const std::ffi::c_void,
+        lp_current_directory: *const u16,
+        lp_startup_info: *const StartupInfoW,
+        lp_process_information: *mut ProcessInformation,
+    ) -> i32;
 }
 
 /// Queries live Windows kernel I/O WriteTransferCount of `steam.exe` (updates every millisecond
@@ -2549,13 +2661,84 @@ fn find_registry_uninstall_string(name: &str, install_dir: Option<&str>) -> Opti
     None
 }
 
+fn split_uninstall_exe_and_args(cmd_str: &str) -> (&str, Option<&str>) {
+    let trimmed = cmd_str.trim();
+    if let Some(after_quote) = trimmed.strip_prefix('"') {
+        if let Some(end_q) = after_quote.find('"') {
+            let exe = &after_quote[..end_q];
+            let rest = after_quote[end_q + 1..].trim();
+            return (exe, if rest.is_empty() { None } else { Some(rest) });
+        }
+    }
+    // Unquoted path: try splitting after ".exe" (case-insensitive) to support paths with spaces
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(exe_idx) = lower.find(".exe") {
+        let split_at = exe_idx + 4;
+        if split_at == trimmed.len()
+            || trimmed.as_bytes()[split_at].is_ascii_whitespace()
+        {
+            let exe = trimmed[..split_at].trim();
+            let rest = trimmed[split_at..].trim();
+            return (exe, if rest.is_empty() { None } else { Some(rest) });
+        }
+    }
+    match trimmed.split_once(char::is_whitespace) {
+        Some((exe, rest)) => {
+            let r = rest.trim();
+            (exe, if r.is_empty() { None } else { Some(r) })
+        }
+        None => (trimmed, None),
+    }
+}
+
 fn run_uninstall_command(cmd_str: &str) -> Result<(), String> {
-    Command::new("cmd")
-        .args(["/C", cmd_str])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Impossible de lancer la désinstallation : {}", e))?;
-    Ok(())
+    let trimmed = cmd_str.trim();
+    if trimmed.is_empty() {
+        return Err("Commande de désinstallation vide.".to_string());
+    }
+    let mut wide_cmd = to_wide_null(trimmed);
+    let mut si: StartupInfoW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<StartupInfoW>() as u32;
+    let mut pi: ProcessInformation = unsafe { std::mem::zeroed() };
+
+    let ok = unsafe {
+        CreateProcessW(
+            std::ptr::null(),
+            wide_cmd.as_mut_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+            0,
+            std::ptr::null(),
+            std::ptr::null(),
+            &si,
+            &mut pi,
+        )
+    };
+    if ok != 0 {
+        unsafe {
+            if pi.h_process != 0 {
+                CloseHandle(pi.h_process);
+            }
+            if pi.h_thread != 0 {
+                CloseHandle(pi.h_thread);
+            }
+        }
+        return Ok(());
+    }
+
+    let err_code = unsafe { GetLastError() };
+    // ERROR_ELEVATION_REQUIRED (740): launch via ShellExecuteW so Windows shows the UAC prompt cleanly
+    if err_code == 740 {
+        let (exe, args) = split_uninstall_exe_and_args(trimmed);
+        return shell_open_with_params(exe, args)
+            .map_err(|e| format!("Impossible de lancer la désinstallation : {}", e));
+    }
+
+    Err(format!(
+        "Impossible de lancer la désinstallation (code Windows {})",
+        err_code
+    ))
 }
 
 /// Triggers the official platform / Windows uninstaller for an installed game.
@@ -2575,10 +2758,7 @@ pub fn uninstall_game(
             .trim();
         if !app_id.is_empty() && app_id.chars().all(|c| c.is_ascii_digit()) {
             let uri = format!("steam://uninstall/{}", app_id);
-            Command::new("cmd")
-                .args(["/C", "start", "", &uri])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
+            shell_open_with_params(&uri, None)
                 .map_err(|e| format!("Impossible d'ouvrir Steam : {}", e))?;
             return Ok(format!("Fenêtre de désinstallation Steam ouverte pour {}", name));
         }
@@ -2587,24 +2767,28 @@ pub fn uninstall_game(
     // 2. Ubisoft Connect: official Uplay Install <id> UninstallString in registry
     if platform == "ubisoft" {
         if let Some(ubi_id) = game_id.strip_prefix("ubisoft-") {
-            let reg_path = format!(
-                "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Uplay Install {}",
-                ubi_id
-            );
-            if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(&reg_path) {
-                if let Ok(ustr) = k.get_value::<String, _>("UninstallString") {
-                    if !ustr.trim().is_empty() {
-                        run_uninstall_command(&ustr)?;
-                        return Ok(format!("Désinstalleur Ubisoft lancé pour {}", name));
+            let ubi_id = ubi_id.trim();
+            if !ubi_id.is_empty()
+                && ubi_id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                let reg_path = format!(
+                    "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Uplay Install {}",
+                    ubi_id
+                );
+                if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(&reg_path) {
+                    if let Ok(ustr) = k.get_value::<String, _>("UninstallString") {
+                        if !ustr.trim().is_empty() {
+                            run_uninstall_command(&ustr)?;
+                            return Ok(format!("Désinstalleur Ubisoft lancé pour {}", name));
+                        }
                     }
                 }
+                let uri = format!("uplay://uninstall/{}", ubi_id);
+                let _ = shell_open_with_params(&uri, None);
+                return Ok(format!("Ubisoft Connect ouvert pour désinstaller {}", name));
             }
-            let uri = format!("uplay://uninstall/{}", ubi_id);
-            let _ = Command::new("cmd")
-                .args(["/C", "start", "", &uri])
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-            return Ok(format!("Ubisoft Connect ouvert pour désinstaller {}", name));
         }
     }
 
@@ -2641,18 +2825,12 @@ pub fn uninstall_game(
 
     // 5. Epic Games: open Epic library directly so user can click Uninstall in 1 click
     if platform == "epic" {
-        let _ = Command::new("cmd")
-            .args(["/C", "start", "", "com.epicgames.launcher://store/library"])
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
+        let _ = shell_open_with_params("com.epicgames.launcher://store/library", None);
         return Ok(format!("Bibliothèque Epic Games ouverte pour désinstaller {}", name));
     }
 
     // 6. Xbox / Microsoft Store / Windows fallback: open Windows Installed Apps settings
-    Command::new("cmd")
-        .args(["/C", "start", "", "ms-settings:appsfeatures"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
+    shell_open_with_params("ms-settings:appsfeatures", None)
         .map_err(|e| format!("Impossible d'ouvrir les paramètres Applications Windows : {}", e))?;
     Ok(format!("Paramètres Applications Windows ouverts pour désinstaller {}", name))
 }

@@ -161,27 +161,28 @@ export function VinylGatefoldModal({
       </button>
 
       {stage !== "open-hd" ? (
-        /* PHASE 1: Physical 3D Hinged Gatefold Opening Swing */
+        /* PHASE 1: Physical 3D Hinged Gatefold Opening Swing (exact 1:1 half-spread dimensions for zero-jump Hero Swap!) */
         <div
           onClick={(e) => e.stopPropagation()}
           className="gatefold-stage flex items-center justify-center"
         >
           <div
-            className="gatefold-shell relative aspect-square w-[min(460px,42vw)]"
+            className="gatefold-shell relative h-[min(560px,78vh)] w-[min(530px,46vw)]"
             style={{
               transform:
                 stage === "opening"
-                  ? "translateX(50%) scale(1.06)"
+                  ? "translateX(50%) scale(1)"
                   : "translateX(0%) scale(0.86)",
             }}
           >
-            {/* Inside Right Panel Revealed Under the Front Cover */}
-            <div className="absolute inset-0 flex flex-col justify-between overflow-hidden rounded-r-xl border border-white/15 bg-gradient-to-br from-[#171316] via-[#0e0c12] to-[#08070b] p-6 shadow-2xl">
+            {/* Inside Right Panel Revealed Under the Front Cover (z = 0) */}
+            <div className="absolute inset-0 flex flex-col justify-between overflow-hidden rounded-r-2xl border border-white/15 bg-gradient-to-br from-[#141319] via-[#0d0e15] to-[#08090f] p-6 shadow-[inset_24px_0_40px_rgba(0,0,0,0.75),0_40px_90px_rgba(0,0,0,0.9)]">
+              <div className="pointer-events-none absolute inset-y-0 left-0 z-30 w-5 bg-gradient-to-r from-black/80 via-black/35 to-transparent" />
               <div className="border-b border-white/10 pb-3">
-                <p className="text-[10px] font-black uppercase tracking-[0.24em] text-slate-400">
-                  Insert Collector • Face A / B
+                <p className="text-[10px] font-black uppercase tracking-[0.26em] text-amber-200/70">
+                  Insert Collector • Face A / Face B
                 </p>
-                <p className="mt-1 truncate text-base font-black text-white">
+                <p className="mt-1 truncate text-sm font-black text-white">
                   {vinyl.title}
                 </p>
               </div>
@@ -190,29 +191,42 @@ export function VinylGatefoldModal({
               </div>
             </div>
 
-            {/* Hinged Front Cardboard Gatefold Door */}
+            {/* Hinged Front Cardboard Gatefold Door (lifted to z = 2px to prevent Z-fighting with right panel!) */}
             <div
               className={`gatefold-front-hinge absolute inset-0 ${
                 stage === "opening" ? "gatefold-front-hinge-open" : ""
               }`}
             >
-              {/* Front Outer Cover */}
+              {/* Front Outer Cover (+0.5px in front of hinge plane) */}
               <div
-                className="absolute inset-0 overflow-hidden rounded-xl border border-white/20 shadow-[0_28px_60px_rgba(0,0,0,0.9)]"
-                style={{ backfaceVisibility: "hidden" }}
+                className="absolute inset-0 overflow-hidden rounded-2xl border border-white/20 shadow-[0_28px_60px_rgba(0,0,0,0.9)]"
+                style={{
+                  backfaceVisibility: "hidden",
+                  WebkitBackfaceVisibility: "hidden",
+                  transform: "translateZ(0.5px)",
+                }}
               >
                 {renderCoverArt()}
                 <div className="pointer-events-none absolute inset-y-0 left-0 w-4 bg-gradient-to-r from-black/65 via-white/10 to-transparent" />
               </div>
 
-              {/* Inner Left Panel Backface */}
+              {/* Inner Left Panel Backface (-0.5px behind hinge plane -> +2.5px facing viewer when opened) */}
               <div
-                className="absolute inset-0 overflow-hidden rounded-l-xl border border-white/15 bg-gradient-to-br from-[#1b1615] via-[#100e13] to-[#08070b]"
+                className="absolute inset-0 overflow-hidden rounded-l-2xl border border-white/15 bg-gradient-to-br from-[#191416] via-[#100d13] to-[#08070b] shadow-[inset_-24px_0_40px_rgba(0,0,0,0.75)]"
                 style={{
                   backfaceVisibility: "hidden",
-                  transform: "rotateY(180deg)",
+                  WebkitBackfaceVisibility: "hidden",
+                  transform: "rotateY(180deg) translateZ(0.5px)",
                 }}
-              />
+              >
+                <div
+                  className="pointer-events-none absolute inset-0 opacity-22"
+                  style={{
+                    background: `radial-gradient(circle at 30% 30%, ${accentColor}99, transparent 70%)`,
+                  }}
+                />
+                <div className="pointer-events-none absolute inset-y-0 right-0 z-30 w-5 bg-gradient-to-l from-black/80 via-black/35 to-transparent" />
+              </div>
             </div>
           </div>
         </div>

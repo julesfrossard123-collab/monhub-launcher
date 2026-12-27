@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Compass,
   DownloadCloud,
   Gamepad2,
   HardDrive,
+  Heart,
   Loader2,
   Music,
   Pause,
@@ -15,6 +16,7 @@ import {
 } from "lucide-react";
 import { api } from "./api";
 import { getBrowserMeta } from "./browsers";
+import { AmbientBackdrop } from "./components/AmbientBackdrop";
 import { FeedbackModal } from "./components/FeedbackModal";
 import { FreeGamesView } from "./components/FreeGamesView";
 import { FriendsView } from "./components/FriendsView";
@@ -27,9 +29,15 @@ import { SettingsView } from "./components/SettingsView";
 import { TitleBar } from "./components/TitleBar";
 import { VideoPlayerModal } from "./components/VideoPlayerModal";
 import { useGamepad } from "./hooks/useGamepad";
+import {
+  applyAppearanceToDom,
+  extractDominantColor,
+  resolveAppearance,
+} from "./themeEngine";
 import type {
   ActiveTab,
   AppConfig,
+  AppearanceConfig,
   DetectedTools,
   DriveInfo,
   FreeGameOffer,
@@ -42,18 +50,8 @@ import type {
   SteamFriend,
   UninstalledGame,
   UpdateCheckResult,
+  VideoWatchProgress,
 } from "./types";
-
-const TAB_ORDER: ActiveTab[] = [
-  "games",
-  "mods",
-  "free",
-  "friends",
-  "movies",
-  "music",
-  "opera",
-  "settings",
-];
 
 const EMPTY_CONFIG: AppConfig = {
   browserId: "opera_gx",
@@ -88,6 +86,7 @@ export function App() {
   const [loadingFriends, setLoadingFriends] = useState(false);
   const [friendsError, setFriendsError] = useState<string | null>(null);
   const [movies, setMovies] = useState<MovieEntry[]>([]);
+  const [videoProgress, setVideoProgress] = useState<Record<string, VideoWatchProgress>>({});
   const [musicAppStatus, setMusicAppStatus] = useState<MusicAppStatus>({
     spotifyInstalled: false,
     spotifyRunning: false,
@@ -96,6 +95,8 @@ export function App() {
   });
   const [nowPlaying, setNowPlaying] = useState<MusicNowPlaying | null>(null);
   const [smartShuffleActive, setSmartShuffleActive] = useState(false);
+  const [currentTrackLiked, setCurrentTrackLiked] = useState(false);
+  const [togglingLike, setTogglingLike] = useState(false);
   const [activeVideo, setActiveVideo] = useState<MovieEntry | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [appVersion, setAppVersion] = useState("0.1.0");
@@ -107,6 +108,56 @@ export function App() {
   const [fetchingCovers, setFetchingCovers] = useState(false);
   const [loadingMovies, setLoadingMovies] = useState(false);
   const [toast, setToast] = useState<{ message: string; isError?: boolean } | null>(null);
+  const [previewAppearance, setPreviewAppearance] = useState<AppearanceConfig | null>(null);
+  const [chameleonHex, setChameleonHex] = useState<string | null>(null);
+  const [spotlightCoverUrl, setSpotlightCoverUrl] = useState<string | null>(null);
+  const startupAppliedRef = useRef(false);
+
+  const savedAppearance = useMemo(() => resolveAppearance(config), [config]);
+  const liveAppearance = previewAppearance ?? savedAppearance;
+
+  const visibleTabOrder = useMemo<ActiveTab[]>(() => {
+    const hiddenSet = new Set<ActiveTab>(liveAppearance.hiddenTabs);
+    const nav = liveAppearance.tabOrder.filter((t) => t === "games" || !hiddenSet.has(t));
+    return [...nav, "settings"];
+  }, [liveAppearance.tabOrder, liveAppearance.hiddenTabs]);
+
+  // Clear any unsaved live appearance preview cleanly when leaving Settings
+  useEffect(() => {
+    if (activeTab !== "settings") {
+      setPreviewAppearance(null);
+    }
+  }, [activeTab]);
+
+  // Mode Caméléon: extract vibrant accent from active artwork (hovered game cover or playing music)
+  useEffect(() => {
+    if (!liveAppearance.chameleonMode) {
+      setChameleonHex(null);
+      return;
+    }
+    const sourceUrl =
+      activeTab === "music"
+        ? nowPlaying?.thumbnailDataUrl || spotlightCoverUrl
+        : activeTab === "games"
+          ? spotlightCoverUrl || nowPlaying?.thumbnailDataUrl
+          : nowPlaying?.thumbnailDataUrl || spotlightCoverUrl;
+    if (!sourceUrl) {
+      setChameleonHex(null);
+      return;
+    }
+    let cancelled = false;
+    extractDominantColor(sourceUrl).then((hex) => {
+      if (!cancelled) setChameleonHex(hex);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveAppearance.chameleonMode, activeTab, spotlightCoverUrl, nowPlaying?.thumbnailDataUrl]);
+
+  // Apply live appearance & dynamic Tailwind v4 RGB accent ramp to DOM
+  useEffect(() => {
+    applyAppearanceToDom(liveAppearance, chameleonHex);
+  }, [liveAppearance, chameleonHex]);
 
   const showToast = useCallback((message: string, isError = false) => {
     setToast({ message, isError });
@@ -221,6 +272,7 @@ export function App() {
         version,
         driveList,
         musicApps,
+        progressMap,
       ] = await Promise.all([
         api.getConfig(),
         api.getDetectedTools(),
@@ -235,16 +287,23 @@ export function App() {
           deezerInstalled: false,
           deezerRunning: false,
         })),
+        api.getVideoProgressMap().catch(() => ({} as Record<string, VideoWatchProgress>)),
       ]);
       setConfig(cfg);
-      document.documentElement.dataset.theme = cfg.theme || "obsidian";
-      document.documentElement.dataset.accent = cfg.accentColor || "indigo";
+      if (!startupAppliedRef.current) {
+        startupAppliedRef.current = true;
+        const resolved = resolveAppearance(cfg);
+        if (resolved.startupTab && resolved.startupTab !== "games") {
+          setActiveTab(resolved.startupTab);
+        }
+      }
       setDetectedTools(tools);
       setDrives(driveList);
       setMusicAppStatus(musicApps);
       setGames(scannedGames);
       setUninstalledGames(scannedUninstalled);
       setMovies(scannedMovies);
+      setVideoProgress(progressMap);
       setAppVersion(version);
       resolveMissingCovers(scannedGames);
       refreshFreeGames();
@@ -327,14 +386,60 @@ export function App() {
   };
 
   useEffect(() => {
-    if (nowPlaying && !nowPlaying.shuffleState && smartShuffleActive) {
+    if (!nowPlaying) return;
+    if (!nowPlaying.shuffleState && smartShuffleActive) {
       setSmartShuffleActive(false);
+    } else if (nowPlaying.smartShuffleState === true && !smartShuffleActive) {
+      setSmartShuffleActive(true);
     }
-  }, [nowPlaying?.shuffleState, smartShuffleActive]);
+  }, [nowPlaying?.shuffleState, nowPlaying?.smartShuffleState, smartShuffleActive]);
+
+  useEffect(() => {
+    const uri = nowPlaying?.trackUri;
+    if (!uri || !uri.startsWith("spotify:track:")) {
+      setCurrentTrackLiked(false);
+      return;
+    }
+    let cancelled = false;
+    api
+      .spotifyCheckTrackLiked(uri)
+      .then((liked) => {
+        if (!cancelled) setCurrentTrackLiked(liked);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [nowPlaying?.trackUri]);
+
+  const handleToggleLikeCurrentTrack = useCallback(async (): Promise<boolean | null> => {
+    const uri = nowPlaying?.trackUri;
+    if (!uri || !uri.startsWith("spotify:track:") || togglingLike) return null;
+    const nextLiked = !currentTrackLiked;
+    setTogglingLike(true);
+    setCurrentTrackLiked(nextLiked);
+    try {
+      const saved = await api.spotifySetTrackLiked(uri, nextLiked);
+      setCurrentTrackLiked(saved);
+      showToast(
+        saved
+          ? `« ${nowPlaying?.title || "Titre"} » ajouté à tes Titres Likés ❤️`
+          : `« ${nowPlaying?.title || "Titre"} » retiré de tes Titres Likés`
+      );
+      return saved;
+    } catch (err) {
+      setCurrentTrackLiked(!nextLiked);
+      showToast(String(err), true);
+      return null;
+    } finally {
+      setTogglingLike(false);
+    }
+  }, [nowPlaying?.trackUri, nowPlaying?.title, currentTrackLiked, togglingLike, showToast]);
 
   const handleCycleMusicShuffle = async () => {
-    const shuffleOn = Boolean(nowPlaying?.shuffleState);
-    if (!shuffleOn) {
+    const prevShuffle = Boolean(nowPlaying?.shuffleState);
+    const prevSmart = smartShuffleActive;
+    if (!prevShuffle) {
       // Off -> Standard Shuffle
       setSmartShuffleActive(false);
       setNowPlaying((prev) => (prev ? { ...prev, shuffleState: true } : prev));
@@ -343,10 +448,14 @@ export function App() {
         showToast("Lecture aléatoire activée");
         window.setTimeout(refreshMusicNow, 350);
       } catch (err) {
+        setSmartShuffleActive(prevSmart);
+        setNowPlaying((prev) => (prev ? { ...prev, shuffleState: prevShuffle } : prev));
         showToast(String(err), true);
+        refreshMusicNow();
       }
-    } else if (!smartShuffleActive) {
-      // Standard Shuffle -> Smart Shuffle ✨ (queues 4 similar discovery tracks!)
+    } else if (!prevSmart) {
+      // Standard Shuffle -> Smart Shuffle Boost ✨ (queues 4 discovery tracks on Spotify PC;
+      // note: Spotify Web API has no write endpoint to toggle Spotify's native Smart Shuffle icon)
       setSmartShuffleActive(true);
       setNowPlaying((prev) => (prev ? { ...prev, shuffleState: true } : prev));
       try {
@@ -354,39 +463,53 @@ export function App() {
         showToast(msg);
         window.setTimeout(refreshMusicNow, 450);
       } catch (err) {
+        setSmartShuffleActive(prevSmart);
+        setNowPlaying((prev) => (prev ? { ...prev, shuffleState: prevShuffle } : prev));
         showToast(String(err), true);
+        refreshMusicNow();
       }
     } else {
       // Smart Shuffle -> Off
       setSmartShuffleActive(false);
-      setNowPlaying((prev) => (prev ? { ...prev, shuffleState: false } : prev));
+      setNowPlaying((prev) =>
+        prev ? { ...prev, shuffleState: false, smartShuffleState: false } : prev
+      );
       try {
         await api.setMusicShuffle(false);
         showToast("Lecture aléatoire désactivée");
         window.setTimeout(refreshMusicNow, 350);
       } catch (err) {
+        setSmartShuffleActive(prevSmart);
+        setNowPlaying((prev) => (prev ? { ...prev, shuffleState: prevShuffle } : prev));
         showToast(String(err), true);
+        refreshMusicNow();
       }
     }
   };
 
   const handleCycleMusicRepeat = async (next: "off" | "context" | "track") => {
+    const prevRepeat = nowPlaying?.repeatState;
     setNowPlaying((prev) => (prev ? { ...prev, repeatState: next } : prev));
     try {
       await api.setMusicRepeat(next);
       window.setTimeout(refreshMusicNow, 350);
     } catch (err) {
+      setNowPlaying((prev) => (prev ? { ...prev, repeatState: prevRepeat } : prev));
       showToast(String(err), true);
+      refreshMusicNow();
     }
   };
 
   const handleSetMusicVolume = async (percent: number) => {
+    const prevVol = nowPlaying?.volumePercent;
     const clamped = Math.max(0, Math.min(100, Math.round(percent)));
     setNowPlaying((prev) => (prev ? { ...prev, volumePercent: clamped } : prev));
     try {
       await api.setMusicVolume(clamped);
     } catch (err) {
+      setNowPlaying((prev) => (prev ? { ...prev, volumePercent: prevVol } : prev));
       showToast(String(err), true);
+      refreshMusicNow();
     }
   };
 
@@ -423,13 +546,19 @@ export function App() {
     action: "play_pause" | "next" | "prev" | "vol_up" | "vol_down" | "mute"
   ) => {
     try {
-      await api.sendMusicMediaCommand(action);
+      await api.sendMusicMediaCommand(action, nowPlaying?.source);
       window.setTimeout(() => {
         api
           .getMusicNowPlaying()
           .then(setNowPlaying)
           .catch(() => {});
-      }, 350);
+      }, 280);
+      window.setTimeout(() => {
+        api
+          .getMusicNowPlaying()
+          .then(setNowPlaying)
+          .catch(() => {});
+      }, 750);
     } catch (err) {
       showToast(String(err), true);
     }
@@ -452,14 +581,16 @@ export function App() {
       if (now - lastSync < 2500) return;
       lastSync = now;
       try {
-        const [scannedGames, scannedUninstalled, driveList] = await Promise.all([
+        const [scannedGames, scannedUninstalled, driveList, progressMap] = await Promise.all([
           api.scanGames(),
           api.scanUninstalledGames(),
           api.getDrivesInfo().catch(() => [] as DriveInfo[]),
+          api.getVideoProgressMap().catch(() => ({} as Record<string, VideoWatchProgress>)),
         ]);
         setGames(scannedGames);
         setUninstalledGames(scannedUninstalled);
         setDrives(driveList);
+        setVideoProgress(progressMap);
         resolveMissingCovers(scannedGames);
       } catch {
         // stay silent on focus refresh
@@ -586,11 +717,15 @@ export function App() {
 
   const gamepad = useGamepad({
     onNextTab: () =>
-      setActiveTab((prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) + 1) % TAB_ORDER.length]),
+      setActiveTab((prev) => {
+        const idx = visibleTabOrder.indexOf(prev);
+        return visibleTabOrder[(idx + 1 + visibleTabOrder.length) % visibleTabOrder.length];
+      }),
     onPrevTab: () =>
-      setActiveTab(
-        (prev) => TAB_ORDER[(TAB_ORDER.indexOf(prev) - 1 + TAB_ORDER.length) % TAB_ORDER.length]
-      ),
+      setActiveTab((prev) => {
+        const idx = visibleTabOrder.indexOf(prev);
+        return visibleTabOrder[(idx - 1 + visibleTabOrder.length) % visibleTabOrder.length];
+      }),
     onRefresh: refreshLibraries,
     onLaunchOpera: () => handleLaunchOpera(),
   });
@@ -672,12 +807,39 @@ export function App() {
     }
   };
 
+  const refreshConfig = useCallback(async () => {
+    try {
+      const latest = await api.getConfig();
+      setConfig(latest);
+    } catch {
+      // ignore transient config refresh errors
+    }
+  }, []);
+
   const handleSaveConfig = async (nextConfig: AppConfig) => {
     try {
-      const updated = await api.saveConfig(nextConfig);
+      const syncedNext: AppConfig = nextConfig.appearance
+        ? {
+            ...nextConfig,
+            customBgPath: nextConfig.appearance.bgMediaPath ?? null,
+            bgBlur: nextConfig.appearance.bgBlur,
+            bgDim: nextConfig.appearance.bgDim,
+          }
+        : nextConfig;
+      // Strip backend-owned fields so stale frontend snapshots never overwrite tokens/caches/windowState
+      const sanitized = { ...(syncedNext as unknown as Record<string, unknown>) };
+      delete sanitized.windowState;
+      delete sanitized.coverCache;
+      delete sanitized.steamNameCache;
+      delete sanitized.spotifyClientId;
+      delete sanitized.spotifyAccessToken;
+      delete sanitized.spotifyRefreshToken;
+      delete sanitized.spotifyTokenExpiresAt;
+      delete sanitized.remoteServer;
+      delete sanitized.videoProgress;
+      const updated = await api.saveConfig(sanitized as unknown as AppConfig);
       setConfig(updated);
-      document.documentElement.dataset.theme = updated.theme || "obsidian";
-      document.documentElement.dataset.accent = updated.accentColor || "indigo";
+      setPreviewAppearance(null);
       showToast("Paramètres enregistrés.");
     } catch (err) {
       showToast(String(err), true);
@@ -811,29 +973,14 @@ export function App() {
     }
   };
 
-  const customBgUrl = api.toAssetUrl(config.customBgPath);
   const onlineFriendsCount = steamFriends.filter(
     (f) => f.personaState > 0 || Boolean(f.gameExtraInfo)
   ).length;
 
   return (
     <div className="relative flex h-screen w-screen flex-col overflow-hidden">
-      {/* Custom Wallpaper Backdrop Layer */}
-      {customBgUrl && (
-        <>
-          <img
-            src={customBgUrl}
-            alt=""
-            aria-hidden="true"
-            className="pointer-events-none fixed inset-0 -z-20 h-full w-full scale-105 object-cover"
-            style={{ filter: `blur(${config.bgBlur ?? 6}px)` }}
-          />
-          <div
-            className="pointer-events-none fixed inset-0 -z-10"
-            style={{ backgroundColor: `rgba(7, 9, 14, ${(config.bgDim ?? 62) / 100})` }}
-          />
-        </>
-      )}
+      {/* Living Ambient Backdrop: Image / GIF / Video Wallpaper + Animated Effects */}
+      <AmbientBackdrop appearance={liveAppearance} />
 
       {/* Frameless Integrated Custom TitleBar & Top Navigation */}
       <TitleBar
@@ -849,6 +996,8 @@ export function App() {
         onlineFriendsCount={onlineFriendsCount}
         moviesCount={movies.length}
         hasUpdateAvailable={Boolean(availableUpdate)}
+        tabOrder={liveAppearance.tabOrder}
+        hiddenTabs={liveAppearance.hiddenTabs}
       />
 
       {/* Full-Width Main Content */}
@@ -862,6 +1011,8 @@ export function App() {
             loading={loadingGames}
             fetchingCovers={fetchingCovers}
             hiddenCount={config.hiddenItems?.length ?? 0}
+            boxSize={liveAppearance.boxSize}
+            onSpotlightCoverChange={setSpotlightCoverUrl}
             onLaunchGame={handleLaunchGame}
             onInstallUninstalledGame={handleInstallUninstalledGame}
             onUninstalledNameResolved={handleUninstalledNameResolved}
@@ -933,6 +1084,7 @@ export function App() {
           <MoviesView
             movies={movies}
             folders={config.movieFolders}
+            videoProgress={videoProgress}
             searchQuery={searchQuery}
             loading={loadingMovies}
             onAddFolder={handleAddMovieFolder}
@@ -950,6 +1102,8 @@ export function App() {
             appStatus={musicAppStatus}
             nowPlaying={nowPlaying}
             smartShuffleActive={smartShuffleActive}
+            currentTrackLiked={currentTrackLiked}
+            togglingLike={togglingLike}
             searchQuery={searchQuery}
             onSelectService={handleSelectMusicService}
             onAddPlaylist={handleAddMusicPlaylist}
@@ -959,8 +1113,10 @@ export function App() {
             onCycleRepeat={handleCycleMusicRepeat}
             onSetVolume={handleSetMusicVolume}
             onSeekMusic={handleSeekMusic}
+            onToggleLikeTrack={handleToggleLikeCurrentTrack}
             onLaunchApp={handleLaunchMusicApp}
             onRefreshStatus={refreshMusicNow}
+            onRefreshConfig={refreshConfig}
             onNotify={showToast}
           />
         )}
@@ -968,13 +1124,16 @@ export function App() {
         {activeTab === "settings" && (
           <SettingsView
             config={config}
+            savedAppearance={savedAppearance}
             detectedTools={detectedTools}
             appVersion={appVersion}
             checkingUpdate={checkingUpdate}
             hasUpdateAvailable={Boolean(availableUpdate)}
+            onPreviewAppearance={setPreviewAppearance}
             onSaveConfig={handleSaveConfig}
             onCheckUpdates={handleCheckUpdates}
             onOpenFeedback={() => setFeedbackOpen(true)}
+            onNotify={showToast}
           />
         )}
       </main>
@@ -1030,6 +1189,25 @@ export function App() {
               </span>
             </button>
             <div className="flex shrink-0 items-center gap-0.5 border-l border-white/10 pl-1.5">
+              {nowPlaying.trackUri?.startsWith("spotify:track:") && (
+                <button
+                  type="button"
+                  disabled={togglingLike}
+                  onClick={() => handleToggleLikeCurrentTrack()}
+                  title={
+                    currentTrackLiked
+                      ? "Retirer des Titres Likés Spotify"
+                      : "Ajouter aux Titres Likés Spotify ❤️"
+                  }
+                  className={`rounded p-1 transition disabled:opacity-50 ${
+                    currentTrackLiked
+                      ? "text-[#1DB954] hover:bg-[#1DB954]/15"
+                      : "text-slate-400 hover:bg-white/10 hover:text-rose-300"
+                  }`}
+                >
+                  <Heart className={`h-3 w-3 ${currentTrackLiked ? "fill-current" : ""}`} />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleMusicMediaCommand("prev")}
@@ -1177,6 +1355,15 @@ export function App() {
       {activeVideo && (
         <VideoPlayerModal
           movie={activeVideo}
+          initialProgress={activeVideo.mediaId ? videoProgress[activeVideo.mediaId] : null}
+          onProgressSaved={(mediaId, prog) => {
+            setVideoProgress((prev) => {
+              const next = { ...prev };
+              if (prog) next[mediaId] = prog;
+              else delete next[mediaId];
+              return next;
+            });
+          }}
           onClose={() => setActiveVideo(null)}
           onOpenVlc={handleOpenInVlc}
         />

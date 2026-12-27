@@ -1,9 +1,14 @@
-use crate::models::{AppConfig, DetectedBrowser, DetectedTools, DriveInfo, SavedWindowState};
+use crate::models::{
+    AppConfig, DetectedBrowser, DetectedTools, DriveInfo, SavedWindowState, VideoWatchProgress,
+};
+use std::collections::HashMap;
 use std::fs;
+use std::io;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use winreg::enums::*;
 use winreg::RegKey;
 
@@ -19,17 +24,47 @@ pub fn get_config_path() -> PathBuf {
     base.join("MonHubLauncher").join("config.json")
 }
 
+enum ConfigReadState {
+    Loaded(AppConfig),
+    NotFound,
+    IoError,
+    Corrupt,
+}
+
+fn read_config_unlocked(path: &Path) -> ConfigReadState {
+    match fs::read_to_string(path) {
+        Ok(content) => match serde_json::from_str::<AppConfig>(&content) {
+            Ok(cfg) => ConfigReadState::Loaded(cfg),
+            Err(_) => ConfigReadState::Corrupt,
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => ConfigReadState::NotFound,
+        Err(_) => ConfigReadState::IoError,
+    }
+}
+
 pub fn load_config() -> AppConfig {
-    let _guard = config_lock().lock();
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = get_config_path();
-    if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(cfg) = serde_json::from_str::<AppConfig>(&content) {
-            return cfg;
+    match read_config_unlocked(&path) {
+        ConfigReadState::Loaded(cfg) => cfg,
+        ConfigReadState::NotFound => {
+            let default_cfg = AppConfig::default();
+            let _ = write_config_unlocked(&default_cfg);
+            default_cfg
+        }
+        ConfigReadState::IoError => {
+            // Transient lock (e.g. antivirus/indexer): never clobber existing config.json on disk
+            AppConfig::default()
+        }
+        ConfigReadState::Corrupt => {
+            // Preserve corrupt file for recovery before returning defaults in memory
+            let bak = path.with_extension("json.corrupt.bak");
+            if !bak.exists() {
+                let _ = fs::copy(&path, &bak);
+            }
+            AppConfig::default()
         }
     }
-    let default_cfg = AppConfig::default();
-    let _ = write_config_unlocked(&default_cfg);
-    default_cfg
 }
 
 fn write_config_unlocked(config: &AppConfig) -> Result<(), String> {
@@ -42,8 +77,13 @@ fn write_config_unlocked(config: &AppConfig) -> Result<(), String> {
         .map_err(|e| format!("Erreur de sérialisation: {}", e))?;
     let tmp = path.with_extension("json.tmp");
     if fs::write(&tmp, &json).is_ok() {
-        if fs::rename(&tmp, &path).is_ok() {
-            return Ok(());
+        for attempt in 0..3 {
+            if fs::rename(&tmp, &path).is_ok() {
+                return Ok(());
+            }
+            if attempt < 2 {
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
         let _ = fs::remove_file(&tmp);
     }
@@ -51,17 +91,43 @@ fn write_config_unlocked(config: &AppConfig) -> Result<(), String> {
 }
 
 pub fn save_config(config: &AppConfig) -> Result<(), String> {
-    let _guard = config_lock().lock();
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
     write_config_unlocked(config)
 }
 
-pub fn save_window_state(state: SavedWindowState) {
-    let _guard = config_lock().lock();
+/// Atomic read-modify-write under CONFIG_LOCK; aborts instead of wiping on I/O or JSON corruption.
+pub fn update_config<F>(mutator: F) -> Result<AppConfig, String>
+where
+    F: FnOnce(&mut AppConfig),
+{
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
     let path = get_config_path();
-    let mut cfg = fs::read_to_string(&path)
-        .ok()
-        .and_then(|c| serde_json::from_str::<AppConfig>(&c).ok())
-        .unwrap_or_default();
+    let mut cfg = match read_config_unlocked(&path) {
+        ConfigReadState::Loaded(c) => c,
+        ConfigReadState::NotFound => AppConfig::default(),
+        ConfigReadState::IoError => {
+            return Err("config.json est temporairement verrouillé : sauvegarde annulée pour éviter toute perte.".to_string());
+        }
+        ConfigReadState::Corrupt => {
+            return Err("config.json semble corrompu : sauvegarde annulée pour préserver le fichier.".to_string());
+        }
+    };
+    mutator(&mut cfg);
+    write_config_unlocked(&cfg)?;
+    Ok(cfg)
+}
+
+pub fn save_window_state(state: SavedWindowState) {
+    let _guard = config_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let path = get_config_path();
+    let mut cfg = match read_config_unlocked(&path) {
+        ConfigReadState::Loaded(c) => c,
+        ConfigReadState::NotFound => AppConfig::default(),
+        ConfigReadState::IoError | ConfigReadState::Corrupt => {
+            // Never wipe config.json if reading failed transiently
+            return;
+        }
+    };
     cfg.window_state = Some(state);
     let _ = write_config_unlocked(&cfg);
 }
@@ -267,5 +333,129 @@ pub fn detect_tools() -> DetectedTools {
         opera_gx_path: detect_opera_gx(),
         vlc_path: detect_vlc(),
         browsers: detect_all_browsers(),
+    }
+}
+
+/// Watch-progress persistence filter (user decision):
+/// Only persist resume position for Movies (`category == "movie"`) or long videos (`>= 5 min`),
+/// never for short 30-second game captures/clips.
+pub fn should_persist_progress(category: &str, duration_secs: f64) -> bool {
+    category.eq_ignore_ascii_case("movie") || duration_secs >= 300.0
+}
+
+pub fn normalize_progress_entry(
+    category: &str,
+    position_secs: f64,
+    duration_secs: f64,
+    now_ts: u64,
+) -> Option<VideoWatchProgress> {
+    if !should_persist_progress(category, duration_secs) {
+        return None;
+    }
+    if !position_secs.is_finite() || !duration_secs.is_finite() || duration_secs <= 0.0 {
+        return None;
+    }
+    // Auto-clear when near beginning (< 15s) or practically finished (>= 95%)
+    if position_secs < 15.0 || position_secs >= duration_secs * 0.95 {
+        return None;
+    }
+    Some(VideoWatchProgress {
+        position_secs: position_secs.max(0.0).min(duration_secs),
+        duration_secs,
+        updated_at: now_ts,
+    })
+}
+
+pub fn save_video_progress(
+    media_id: &str,
+    category: &str,
+    position_secs: f64,
+    duration_secs: f64,
+) -> Result<Option<VideoWatchProgress>, String> {
+    if media_id.trim().is_empty() || !should_persist_progress(category, duration_secs) {
+        return Ok(None);
+    }
+    let now_ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let entry = normalize_progress_entry(category, position_secs, duration_secs, now_ts);
+    let key = media_id.trim().to_string();
+    let entry_clone = entry.clone();
+
+    update_config(|cfg| {
+        if let Some(val) = entry_clone {
+            cfg.video_progress.insert(key, val);
+            // Keep config.json compact (cap at 200 most recently updated items)
+            if cfg.video_progress.len() > 200 {
+                let mut pairs: Vec<(String, u64)> = cfg
+                    .video_progress
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.updated_at))
+                    .collect();
+                pairs.sort_by_key(|(_, ts)| *ts);
+                let to_drop = cfg.video_progress.len() - 200;
+                for (old_k, _) in pairs.into_iter().take(to_drop) {
+                    cfg.video_progress.remove(&old_k);
+                }
+            }
+        } else {
+            cfg.video_progress.remove(&key);
+        }
+    })?;
+
+    Ok(entry)
+}
+
+pub fn get_video_progress_map() -> HashMap<String, VideoWatchProgress> {
+    load_config().video_progress
+}
+
+pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let (run_key, _) = hkcu
+        .create_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Run")
+        .map_err(|e| format!("Impossible d'accéder au registre Windows Run: {}", e))?;
+
+    if enabled {
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("Impossible de trouver le chemin de MonHub: {}", e))?;
+        let cmd = format!("\"{}\" --minimized", exe.to_string_lossy());
+        run_key
+            .set_value("MonHubLauncher", &cmd)
+            .map_err(|e| format!("Impossible d'activer le démarrage automatique: {}", e))?;
+    } else {
+        let _ = run_key.delete_value("MonHubLauncher");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn short_captures_never_persist_progress() {
+        assert!(!should_persist_progress("capture", 30.0));
+        assert!(!should_persist_progress("other", 120.0));
+        assert!(normalize_progress_entry("capture", 20.0, 30.0, 1000).is_none());
+    }
+
+    #[test]
+    fn movies_and_long_videos_persist_and_auto_clear_bounds() {
+        assert!(should_persist_progress("movie", 5400.0));
+        assert!(should_persist_progress("other", 600.0));
+        assert!(normalize_progress_entry("movie", 10.0, 5400.0, 1000).is_none());
+        let mid = normalize_progress_entry("movie", 1200.0, 5400.0, 1000).unwrap();
+        assert_eq!(mid.position_secs, 1200.0);
+        assert!(normalize_progress_entry("movie", 5200.0, 5400.0, 1000).is_none());
+    }
+
+    #[test]
+    fn media_id_is_deterministic_case_insensitive() {
+        let a = crate::movies::media_id_for_path(r"D:\Films\Inception.mkv");
+        let b = crate::movies::media_id_for_path(r"d:\films\inception.mkv");
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 16);
     }
 }

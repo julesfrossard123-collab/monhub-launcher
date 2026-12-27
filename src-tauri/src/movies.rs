@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{Hash, Hasher};
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -25,7 +26,18 @@ pub fn get_thumbs_cache_dir() -> PathBuf {
     base.join("MonHubLauncher").join("thumbnails")
 }
 
-fn thumb_file_for_path(video_path: &str) -> PathBuf {
+/// Deterministic 64-bit FNV-1a opaque media ID derived from lowercase video path.
+/// Stable across Rust versions, reboots, Desktop & Mobile watch-progress sync.
+pub fn media_id_for_path(video_path: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in video_path.to_lowercase().as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{:016x}", hash)
+}
+
+pub fn thumb_file_for_path(video_path: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
     video_path.to_lowercase().hash(&mut hasher);
     let h = hasher.finish();
@@ -630,8 +642,11 @@ pub fn scan_movies(custom_folders: &[String]) -> Vec<MovieEntry> {
                 None
             };
 
+            let media_id = media_id_for_path(&file_path);
+
             movies.push(MovieEntry {
                 id: file_path.clone(),
+                media_id,
                 title,
                 file_name,
                 file_path,
@@ -789,11 +804,46 @@ foreach ($item in $items) {{
 }
 
 pub fn delete_video_file(video_path: &str) -> Result<(), String> {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     let p = Path::new(video_path);
-    if !p.exists() {
-        return Err("Fichier déjà supprimé ou introuvable.".to_string());
+    let sym_meta = fs::symlink_metadata(p)
+        .map_err(|_| "Fichier déjà supprimé ou introuvable.".to_string())?;
+    if sym_meta.file_type().is_symlink()
+        || (sym_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    {
+        return Err("Suppression refusée sur un lien symbolique ou une jonction.".to_string());
     }
-    fs::remove_file(p).map_err(|e| format!("Impossible de supprimer le fichier : {}", e))?;
+    if !sym_meta.is_file() {
+        return Err("Seuls les fichiers vidéo peuvent être supprimés.".to_string());
+    }
+
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !VIDEO_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("Suppression refusée : format non reconnu comme vidéo.".to_string());
+    }
+
+    let canon_file = fs::canonicalize(p)
+        .map_err(|e| format!("Chemin vidéo invalide : {}", e))?;
+    let cfg = crate::config::load_config();
+    let roots = discover_video_roots(&cfg.movie_folders);
+    let in_allowed_root = roots.iter().any(|root| {
+        fs::canonicalize(root)
+            .map(|cr| canon_file.starts_with(&cr))
+            .unwrap_or(false)
+    });
+    if !in_allowed_root {
+        return Err(
+            "Suppression refusée : ce fichier ne se trouve dans aucun dossier vidéo autorisé."
+                .to_string(),
+        );
+    }
+
+    fs::remove_file(&canon_file)
+        .map_err(|e| format!("Impossible de supprimer le fichier : {}", e))?;
     let thumb = thumb_file_for_path(video_path);
     if thumb.exists() {
         let _ = fs::remove_file(thumb);

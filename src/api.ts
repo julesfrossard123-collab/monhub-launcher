@@ -14,12 +14,15 @@ import type {
   MusicNowPlaying,
   MusicTrackItem,
   NexusModPreview,
+  RemotePairingInfo,
   SpotifyAuthStatus,
+  SpotifyDiscoveryResult,
   SpotifyLibraryData,
   SteamFriend,
   SteamInstallProgress,
   UninstalledGame,
   UpdateCheckResult,
+  VideoWatchProgress,
 } from "./types";
 
 export const api = {
@@ -132,8 +135,9 @@ export const api = {
   getMusicAppStatus: () => invoke<MusicAppStatus>("get_music_app_status"),
   getMusicNowPlaying: () => invoke<MusicNowPlaying | null>("get_music_now_playing"),
   sendMusicMediaCommand: (
-    action: "play_pause" | "next" | "prev" | "stop" | "vol_up" | "vol_down" | "mute"
-  ) => invoke<void>("send_music_media_command", { action }),
+    action: "play_pause" | "next" | "prev" | "stop" | "vol_up" | "vol_down" | "mute",
+    source?: string
+  ) => invoke<void>("send_music_media_command", { action, source: source || null }),
   launchMusicApp: (service: "spotify" | "deezer", uri?: string) =>
     invoke<void>("launch_music_app", { service, uri: uri || null }),
   openMusicWebview: (service: "spotify" | "deezer") =>
@@ -159,6 +163,12 @@ export const api = {
     invoke<void>("set_music_volume", { volumePercent }),
   spotifySmartShuffleBoost: () =>
     invoke<string>("spotify_smart_shuffle_boost"),
+  spotifyPlayDiscoveryRadio: (mode: "taste" | "surprise") =>
+    invoke<SpotifyDiscoveryResult>("spotify_play_discovery_radio", { mode }),
+  spotifyCheckTrackLiked: (trackUri: string) =>
+    invoke<boolean>("spotify_check_track_liked", { trackUri }),
+  spotifySetTrackLiked: (trackUri: string, liked: boolean) =>
+    invoke<boolean>("spotify_set_track_liked", { trackUri, liked }),
   spotifyStartAuth: (clientId: string) =>
     invoke<SpotifyAuthStatus>("spotify_start_auth", { clientId }),
   spotifyCancelAuth: () => invoke<void>("spotify_cancel_auth"),
@@ -201,6 +211,20 @@ export const api = {
     return typeof selected === "string" ? selected : null;
   },
 
+  pickBackgroundMedia: async () => {
+    const selected = await open({
+      title: "Choisir un fond d'écran (Image, GIF ou Vidéo animée)",
+      multiple: false,
+      filters: [
+        {
+          name: "Images, GIF & Vidéos",
+          extensions: ["png", "jpg", "jpeg", "webp", "gif", "mp4", "webm"],
+        },
+      ],
+    });
+    return typeof selected === "string" ? selected : null;
+  },
+
   pickFolder: async (title = "Sélectionner un dossier de films") => {
     const selected = await open({
       title,
@@ -218,4 +242,35 @@ export const api = {
       return null;
     }
   },
+
+  // Mobile Companion Server & Cross-Device Watch Progress
+  getRemotePairingInfo: () => invoke<RemotePairingInfo>("get_remote_pairing_info"),
+  setRemoteServerSettings: (
+    enabled: boolean,
+    port: number,
+    minimizeToTray: boolean,
+    autoStartWindows: boolean
+  ) =>
+    invoke<RemotePairingInfo>("set_remote_server_settings", {
+      enabled,
+      port,
+      minimizeToTray,
+      autoStartWindows,
+    }),
+  regenerateRemoteToken: () => invoke<RemotePairingInfo>("regenerate_remote_token"),
+  configureRemoteFirewall: (port: number) =>
+    invoke<string>("configure_remote_firewall", { port }),
+  getVideoProgressMap: () => invoke<Record<string, VideoWatchProgress>>("get_video_progress_map"),
+  saveVideoProgress: (
+    mediaId: string,
+    category: string,
+    positionSecs: number,
+    durationSecs: number
+  ) =>
+    invoke<VideoWatchProgress | null>("save_video_progress", {
+      mediaId,
+      category,
+      positionSecs,
+      durationSecs,
+    }),
 };

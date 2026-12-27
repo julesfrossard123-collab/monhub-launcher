@@ -29,9 +29,11 @@ import {
   GameLaunchCurtain,
   type OpenCaseBounds,
 } from "./GameCaseInterior";
+import { GameRouletteModal } from "./GameRouletteModal";
 import { PlatformLogo } from "./PlatformLogos";
 import { UninstalledGamesShelf } from "./UninstalledBox";
 import type {
+  BoxSizePreset,
   GameEntry,
   ItemCategory,
   ModGameProfile,
@@ -47,6 +49,8 @@ interface GamesViewProps {
   loading: boolean;
   fetchingCovers: boolean;
   hiddenCount: number;
+  boxSize?: BoxSizePreset;
+  onSpotlightCoverChange?: (coverUrl: string | null) => void;
   onLaunchGame: (game: GameEntry) => void;
   onInstallUninstalledGame: (game: UninstalledGame) => void;
   onUninstalledNameResolved: (appId: string, name: string) => void;
@@ -302,6 +306,8 @@ export function GamesView({
   loading,
   fetchingCovers,
   hiddenCount,
+  boxSize = "normal",
+  onSpotlightCoverChange,
   onLaunchGame,
   onInstallUninstalledGame,
   onUninstalledNameResolved,
@@ -320,7 +326,8 @@ export function GamesView({
   const [sortMode, setSortMode] = useState<SortMode>("az");
   const [viewMode, setViewMode] = useState<ViewMode>("shelf");
   const [activeShelfGameId, setActiveShelfGameId] = useState<string | null>(null);
-  const [spinningRoulette, setSpinningRoulette] = useState(false);
+  const [spotlightGameId, setSpotlightGameId] = useState<string | null>(null);
+  const [rouletteOpen, setRouletteOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [manualName, setManualName] = useState("");
   const [manualExe, setManualExe] = useState("");
@@ -345,6 +352,8 @@ export function GamesView({
   } | null>(null);
   const [launchCurtainVisible, setLaunchCurtainVisible] = useState(false);
   const [hdBounds, setHdBounds] = useState<OpenCaseBounds | null>(null);
+  const [boxesPerRow, setBoxesPerRow] = useState(16);
+  const shelfContainerRef = useRef<HTMLDivElement | null>(null);
   const caseTimersRef = useRef<number[]>([]);
 
   const clearCaseTimers = useCallback(() => {
@@ -374,7 +383,7 @@ export function GamesView({
       const slotEl =
         el || document.querySelector<HTMLElement>(`[data-box-game-id="${CSS.escape(game.id)}"]`);
       const boxEl = slotEl?.querySelector<HTMLElement>(".box-3d");
-      const mainEl = slotEl?.closest("main") as HTMLElement | null;
+      const mainEl = (slotEl?.closest("main") || document.querySelector("main")) as HTMLElement | null;
 
       const slotRect = slotEl?.getBoundingClientRect();
       const mainRect = mainEl?.getBoundingClientRect() || {
@@ -386,18 +395,69 @@ export function GamesView({
       const boxW = boxEl?.offsetWidth || 224;
       const boxH = boxEl?.offsetHeight || 318;
 
+      // Grid mode / detached slot fallback: open the unified 1:1 Hi-DPI case directly centered
+      if (!slotEl || !slotRect) {
+        const targetH = Math.min(mainRect.height * 0.68, 780);
+        const singleW = Math.round(targetH * (224 / 318));
+        const maxDoubleW = Math.max(360, mainRect.width - 72);
+        const width = Math.min(singleW * 2, maxDoubleW);
+        const height = Math.round((width / 2) * (318 / 224));
+        const left = Math.round(mainRect.left + (mainRect.width - width) / 2);
+        const top = Math.round(mainRect.top + (mainRect.height - height) / 2);
+
+        setActiveShelfGameId(game.id);
+        setSpotlightGameId(game.id);
+        setHdBounds({ left, top, width, height });
+        setActiveCase({
+          game,
+          stage: "open-hd",
+          dx: 0,
+          dy: 0,
+          zoomScale: 1,
+          halfZoomW: Math.round(width / 2),
+        });
+        return;
+      }
+
       const targetCenterX = mainRect.left + mainRect.width / 2;
       const targetCenterY = mainRect.top + mainRect.height / 2;
-      const slotCenterX = slotRect ? slotRect.left + slotRect.width / 2 : targetCenterX;
-      const slotCenterY = slotRect ? slotRect.bottom - boxH / 2 : targetCenterY;
+
+      // Compute exact steady-state expanded slot center so clicking mid-expansion or via keyboard/roulette never drifts!
+      const rootStyle = window.getComputedStyle(document.documentElement);
+      const baseBoxD = parseFloat(rootStyle.getPropertyValue("--base-box-d")) || 44;
+      const boxScale = parseFloat(rootStyle.getPropertyValue("--box-scale")) || 1;
+      const boxD = baseBoxD * boxScale;
+      const expandedSlotW = boxW + 40;
+      let slotCenterX = slotRect.left + expandedSlotW / 2;
+      const rowEl = slotEl.parentElement;
+      if (rowEl && rowEl.classList.contains("shelf-perspective")) {
+        const rowRect = rowEl.getBoundingClientRect();
+        const rowStyle = window.getComputedStyle(rowEl);
+        const padLeft = parseFloat(rowStyle.paddingLeft) || 24;
+        const colGap = parseFloat(rowStyle.columnGap) || 2;
+        const slotIndex = Array.prototype.indexOf.call(rowEl.children, slotEl);
+        if (slotIndex >= 0) {
+          const collapsedSlotW = boxD + 3;
+          const steadyLeft =
+            rowRect.left + padLeft - rowEl.scrollLeft + slotIndex * (collapsedSlotW + colGap);
+          slotCenterX = steadyLeft + expandedSlotW / 2;
+        }
+      }
+      const slotCenterY = slotRect.bottom - boxH / 2;
 
       const dx = Math.round(targetCenterX - slotCenterX);
       const dy = Math.round(targetCenterY - slotCenterY);
-      const targetH = Math.min(mainRect.height * 0.74, 860);
-      const zoomScale = Number(Math.max(1.4, Math.min(2.6, targetH / boxH)).toFixed(3));
+      // Cap both height (prevents vertical clipping during the 3D door swing) and double-spread width!
+      const targetH = Math.min(mainRect.height * 0.68, 780);
+      const maxHeightScale = targetH / boxH;
+      const maxWidthScale = Math.max(0.85, (mainRect.width - 72) / (boxW * 2.06));
+      const zoomScale = Number(
+        Math.max(1.0, Math.min(2.4, maxHeightScale, maxWidthScale)).toFixed(3)
+      );
       const halfZoomW = Math.round((boxW * zoomScale) / 2);
 
       setActiveShelfGameId(game.id);
+      setSpotlightGameId(game.id);
       setActiveCase({ game, stage: "zoomed", dx, dy, zoomScale, halfZoomW });
 
       const tOpen = window.setTimeout(() => {
@@ -436,6 +496,8 @@ export function GamesView({
   const closeActiveCaseImmediate = useCallback(() => {
     clearCaseTimers();
     resetHdCaseTilt();
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && typeof focused.blur === "function") focused.blur();
     setHdBounds(null);
     setLaunchCurtainVisible(false);
     setActiveShelfGameId(null);
@@ -452,6 +514,15 @@ export function GamesView({
       return;
     }
     clearCaseTimers();
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && typeof focused.blur === "function") focused.blur();
+    const hasShelfSlot = Boolean(
+      document.querySelector(`[data-box-game-id="${CSS.escape(activeCase.game.id)}"]`)
+    );
+    if (!hasShelfSlot) {
+      closeActiveCaseImmediate();
+      return;
+    }
     const wasHD = activeCase.stage === "open-hd";
     resetHdCaseTilt();
     setActiveShelfGameId(null);
@@ -479,7 +550,7 @@ export function GamesView({
     } else {
       startShuttingDoor();
     }
-  }, [activeCase, clearCaseTimers, resetHdCaseTilt]);
+  }, [activeCase, clearCaseTimers, closeActiveCaseImmediate, resetHdCaseTilt]);
 
   const launchFromActiveCase = useCallback(() => {
     if (!activeCase || activeCase.stage === "launching") return;
@@ -609,8 +680,25 @@ export function GamesView({
 
   const spotlightGame = useMemo(() => {
     if (filteredGames.length === 0) return null;
-    return filteredGames.find((g) => g.id === activeShelfGameId) || filteredGames[0];
-  }, [filteredGames, activeShelfGameId]);
+    const targetId = activeShelfGameId || spotlightGameId;
+    return (targetId ? filteredGames.find((g) => g.id === targetId) : null) || filteredGames[0];
+  }, [filteredGames, activeShelfGameId, spotlightGameId]);
+
+  useEffect(() => {
+    if (!onSpotlightCoverChange) return;
+    if (!spotlightGame) {
+      onSpotlightCoverChange(null);
+      return;
+    }
+    const candidates = getCoverCandidates(spotlightGame);
+    onSpotlightCoverChange(candidates[0] ?? null);
+  }, [spotlightGame, onSpotlightCoverChange]);
+
+  useEffect(() => {
+    return () => {
+      onSpotlightCoverChange?.(null);
+    };
+  }, [onSpotlightCoverChange]);
 
   // One dedicated shelf level per platform!
   const platformShelves = useMemo(() => {
@@ -624,29 +712,56 @@ export function GamesView({
     return groups;
   }, [filteredGames]);
 
-  const handleSpinRoulette = () => {
-    if (spinningRoulette || filteredGames.length < 2) return;
-    setSpinningRoulette(true);
-    let step = 0;
-    const totalSteps = 14;
-    const tick = () => {
-      const rand = filteredGames[Math.floor(Math.random() * filteredGames.length)];
-      setActiveShelfGameId(rand.id);
-      step++;
-      if (step < totalSteps) {
-        window.setTimeout(tick, 65 + step * 14);
-      } else {
-        setSpinningRoulette(false);
-        window.setTimeout(() => {
-          const el = document.querySelector<HTMLElement>(
-            `[data-box-game-id="${CSS.escape(rand.id)}"]`
-          );
-          openCaseFromElement(rand, el);
-        }, 280);
-      }
+  // Compute exact number of boxes fitting on a single non-wrapping shelf row (with room for +1 hovered expanded box)
+  const hasVisibleShelf =
+    selectedCategory !== "uninstalled" &&
+    !loading &&
+    effectiveViewMode === "shelf" &&
+    filteredGames.length > 0;
+
+  useEffect(() => {
+    if (!hasVisibleShelf) return;
+    const el = shelfContainerRef.current;
+    if (!el) return;
+    const recalc = () => {
+      const w = el.clientWidth;
+      if (w <= 0) return;
+      const vw = window.innerWidth;
+      const scale = boxSize === "compact" ? 0.84 : boxSize === "large" ? 1.14 : 1;
+      const boxW = (vw >= 1900 ? 268 : vw >= 1500 ? 224 : 184) * scale;
+      const boxD = (vw >= 1900 ? 52 : vw >= 1500 ? 44 : 36) * scale;
+      const spineStep = boxD + 5; // box-d + 3px slot + 2px gap
+      const hoveredWidth = boxW + 44; // box-w + 40px + safety margin
+      const usable = Math.max(0, w - 56 - hoveredWidth);
+      const count = Math.max(3, Math.min(28, Math.floor(usable / spineStep) + 1));
+      setBoxesPerRow(count);
     };
-    tick();
+    recalc();
+    const ro = new ResizeObserver(recalc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasVisibleShelf, boxSize]);
+
+  const handleSpinRoulette = () => {
+    if (filteredGames.length < 2) return;
+    setRouletteOpen(true);
   };
+
+  const handleOpenGameFromRoulette = useCallback(
+    (game: GameEntry) => {
+      setRouletteOpen(false);
+      window.setTimeout(() => {
+        const el = document.querySelector<HTMLElement>(
+          `[data-box-game-id="${CSS.escape(game.id)}"]`
+        );
+        if (el) {
+          el.scrollIntoView({ behavior: "instant" as ScrollBehavior, block: "center" });
+        }
+        openCaseFromElement(game, el);
+      }, 40);
+    },
+    [openCaseFromElement]
+  );
 
   const handlePickExe = async () => {
     const path = await api.pickExecutable("Sélectionner l'exécutable (.exe)");
@@ -780,11 +895,10 @@ export function GamesView({
             filteredGames.length >= 2 && (
             <button
               onClick={handleSpinRoulette}
-              disabled={spinningRoulette}
-              title="Tirer un jeu au sort sur l'étagère"
-              className="flex items-center gap-1.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/15 px-3 py-2 text-xs font-bold text-fuchsia-200 transition hover:bg-fuchsia-500/25 hover:text-white disabled:opacity-60"
+              title="Lancer la roulette 3D de boîtes de jeux"
+              className="flex items-center gap-1.5 rounded-xl border border-fuchsia-500/35 bg-fuchsia-500/15 px-3 py-2 text-xs font-bold text-fuchsia-200 transition hover:bg-fuchsia-500/25 hover:text-white"
             >
-              <Dices className={`h-3.5 w-3.5 ${spinningRoulette ? "animate-spin" : ""}`} />
+              <Dices className="h-3.5 w-3.5" />
               Au hasard
             </button>
           )}
@@ -882,6 +996,7 @@ export function GamesView({
           searchQuery={searchQuery}
           sortMode={sortMode}
           viewMode={viewMode}
+          boxSize={boxSize}
           onInstallGame={onInstallUninstalledGame}
           onNameResolved={onUninstalledNameResolved}
           onInstallCompleted={onInstallCompleted}
@@ -911,11 +1026,11 @@ export function GamesView({
               <div className="flex flex-col gap-5 sm:flex-row sm:items-center">
                 {/* Full Cover Preview */}
                 <div
-                  className={`h-36 w-24 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-gradient-to-br shadow-2xl ${
+                  className={`h-40 w-28 shrink-0 overflow-hidden rounded-xl border border-white/15 bg-gradient-to-br shadow-2xl ${
                     (PLATFORM_META[spotlightGame.platform] || PLATFORM_META.manual).gradient
                   }`}
                 >
-                  <GameCover game={spotlightGame} compact />
+                  <GameCover game={spotlightGame} />
                 </div>
 
                 {/* Details */}
@@ -970,66 +1085,51 @@ export function GamesView({
                   )}
                 </div>
 
-                {/* Quick Actions */}
-                <div className="flex shrink-0 items-center gap-2">
-                  <button
-                    onClick={() => onLaunchGame(spotlightGame)}
-                    className="flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-xs font-bold text-white shadow-lg shadow-indigo-600/30 transition hover:bg-indigo-500 active:scale-[0.98]"
-                  >
-                    <Play className="h-4 w-4 fill-current" />
-                    Jouer
-                  </button>
-
-                  <button
-                    onClick={() => onToggleCategory(spotlightGame)}
-                    title={
-                      spotlightGame.category === "software"
-                        ? "Déplacer dans Jeux vidéo"
-                        : "Déplacer dans Logiciels & Apps"
-                    }
-                    className="rounded-xl border border-white/10 bg-white/5 p-3 text-slate-300 transition hover:bg-amber-500 hover:text-slate-950"
-                  >
-                    {spotlightGame.category === "software" ? (
-                      <Gamepad2 className="h-4 w-4" />
-                    ) : (
-                      <Wrench className="h-4 w-4" />
-                    )}
-                  </button>
-
-                  <button
-                    onClick={() => onHideItem(spotlightGame)}
-                    title="Masquer ce jeu"
-                    className="rounded-xl border border-white/10 bg-white/5 p-3 text-slate-300 transition hover:bg-rose-600 hover:text-white"
-                  >
-                    <EyeOff className="h-4 w-4" />
-                  </button>
+                {/* Read-Only Hint (All launch & management actions live inside the opened 3D game case) */}
+                <div className="hidden shrink-0 items-center gap-2 rounded-xl border border-white/8 bg-white/[0.03] px-3.5 py-2 text-[11px] font-medium text-slate-400 md:flex">
+                  <Disc3 className="h-4 w-4 text-indigo-400" />
+                  <span>Clique sur la boîte pour ouvrir</span>
                 </div>
               </div>
             </div>
           )}
 
-          {/* One Dedicated Realistic Retail Bookcase Shelf Per Platform */}
-          <div className="space-y-8 pt-1">
+          {/* One Dedicated Realistic Retail Bookcase Shelf Per Platform (chunked into non-wrapping rows with wooden planks!) */}
+          <div ref={shelfContainerRef} className="space-y-8 pt-1">
             {platformShelves.map(({ platform, games: shelfGames }) => {
               const shelfMeta = PLATFORM_META[platform] || PLATFORM_META.manual;
+              const rows: GameEntry[][] = [];
+              for (let i = 0; i < shelfGames.length; i += boxesPerRow) {
+                rows.push(shelfGames.slice(i, i + boxesPerRow));
+              }
 
               return (
                 <section
                   key={platform}
                   className="shelf-cabinet relative rounded-2xl border border-white/10"
                 >
-                  {/* Realistic Overhead Showcase LED Strip illuminating the tops of the retail cases */}
-                  <div className="shelf-led-bar pointer-events-none absolute inset-x-10 top-0 h-[2px] rounded-full opacity-80" />
-                  <div className="pointer-events-none absolute inset-x-0 top-0 h-20 rounded-t-2xl bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent" />
+                  {rows.map((rowGames, rowIdx) => {
+                    const isFirstRow = rowIdx === 0;
+                    const isLastRow = rowIdx === rows.length - 1;
 
-                  {/* Shelf Row: no nested overflow-x-auto so vertical page scroll never traps! */}
-                  <div
-                    className="shelf-perspective flex flex-wrap items-end gap-x-[2px] gap-y-8 px-6 pb-0 pt-7"
-                    onMouseLeave={() => {
-                      if (!activeCase) setActiveShelfGameId(null);
-                    }}
-                  >
-                    {shelfGames.map((game) => {
+                    return (
+                      <div key={`${platform}-row-${rowIdx}`} className="relative">
+                        {/* Realistic Overhead Showcase LED Strip illuminating the tops of the retail cases on every tier */}
+                        <div className="shelf-led-bar pointer-events-none absolute inset-x-10 top-0 h-[2px] rounded-full opacity-80" />
+                        <div
+                          className={`pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-white/[0.06] via-white/[0.015] to-transparent ${
+                            isFirstRow ? "rounded-t-2xl" : ""
+                          }`}
+                        />
+
+                        {/* Single non-wrapping row sized to fit +1 hovered box -> zero end-of-line wrap flicker & every row rests on wood! */}
+                        <div
+                          className="shelf-perspective flex flex-nowrap items-end gap-x-[2px] px-6 pb-0 pt-7"
+                          onMouseLeave={() => {
+                            if (!activeCase) setActiveShelfGameId(null);
+                          }}
+                        >
+                          {rowGames.map((game) => {
                       const meta = PLATFORM_META[game.platform] || PLATFORM_META.manual;
                       const isActive = activeShelfGameId === game.id;
                       const isThisCase = activeCase?.game.id === game.id;
@@ -1079,7 +1179,10 @@ export function GamesView({
                               : undefined
                           }
                           onMouseEnter={() => {
-                            if (!activeCase) setActiveShelfGameId(game.id);
+                            if (!activeCase) {
+                              setActiveShelfGameId(game.id);
+                              setSpotlightGameId(game.id);
+                            }
                           }}
                           onMouseMove={(e) => {
                             if (activeCase) return;
@@ -1103,7 +1206,10 @@ export function GamesView({
                             e.currentTarget.style.setProperty("--gy", "20%");
                           }}
                           onFocus={() => {
-                            if (!activeCase) setActiveShelfGameId(game.id);
+                            if (!activeCase) {
+                              setActiveShelfGameId(game.id);
+                              setSpotlightGameId(game.id);
+                            }
                           }}
                           onClick={(e) => {
                             if (!activeCase) openCaseFromElement(game, e.currentTarget);
@@ -1278,27 +1384,41 @@ export function GamesView({
                         </div>
                       );
                     })}
-                  </div>
+                        </div>
 
-                  {/* Realistic Dark Wood Store Shelf Plank with Engraved Platform Plaque */}
-                  <div className="shelf-wood-plank relative flex h-8 w-full items-center justify-between rounded-b-2xl border-t border-white/15 px-5">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`flex h-5 w-5 items-center justify-center rounded-md border border-white/15 bg-black/50 text-white shadow-inner`}
-                      >
-                        <PlatformLogo platform={platform} className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="text-xs font-extrabold uppercase tracking-[0.18em] text-slate-200 drop-shadow">
-                        {shelfMeta.label}
-                      </span>
-                      <span className="rounded bg-black/45 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
-                        {shelfGames.length} {shelfGames.length > 1 ? "boîtes" : "boîte"}
-                      </span>
-                    </div>
-                    <span className="text-[10px] font-medium text-slate-400">
-                      Clique sur une boîte pour l&apos;ouvrir en 3D
-                    </span>
-                  </div>
+                        {/* Realistic Dark Wood Store Shelf Plank beneath EVERY row */}
+                        {isLastRow ? (
+                          <div className="shelf-wood-plank relative flex h-8 w-full items-center justify-between rounded-b-2xl border-t border-white/15 px-5">
+                            <div className="flex items-center gap-2.5">
+                              <span
+                                className="flex h-5 w-5 items-center justify-center rounded-md border border-white/15 bg-black/50 text-white shadow-inner"
+                              >
+                                <PlatformLogo platform={platform} className="h-3.5 w-3.5" />
+                              </span>
+                              <span className="text-xs font-extrabold uppercase tracking-[0.18em] text-slate-200 drop-shadow">
+                                {shelfMeta.label}
+                              </span>
+                              <span className="rounded bg-black/45 px-2 py-0.5 text-[10px] font-semibold text-slate-400">
+                                {shelfGames.length} {shelfGames.length > 1 ? "boîtes" : "boîte"}
+                              </span>
+                            </div>
+                            <span className="text-[10px] font-medium text-slate-400">
+                              Clique sur une boîte pour l&apos;ouvrir en 3D
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="shelf-wood-plank relative flex h-5 w-full items-center justify-between border-y border-white/12 px-5">
+                            <span className="text-[9px] font-bold uppercase tracking-[0.2em] text-slate-400/80">
+                              {shelfMeta.label} • Rangée {rowIdx + 1}/{rows.length}
+                            </span>
+                            <span className="text-[9px] font-medium text-slate-500">
+                              {rowGames.length} {rowGames.length > 1 ? "boîtes" : "boîte"}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </section>
               );
             })}
@@ -1513,9 +1633,10 @@ export function GamesView({
       )}
       {/* Studio Backdrop & Seamless 1:1 Hi-DPI Hero-Swap Opened Box */}
       {activeCase && (
-        <>
+        <div
+          data-gamepad-modal={activeCase.stage !== "returning" ? "true" : undefined}
+        >
           <div
-            data-gamepad-modal="true"
             onClick={closeActiveCase}
             className={`fixed inset-0 z-40 transition-opacity duration-350 ${
               activeCase.stage === "zoomed" ||
@@ -1566,7 +1687,17 @@ export function GamesView({
           )}
 
           <GameLaunchCurtain game={activeCase.game} visible={launchCurtainVisible} />
-        </>
+        </div>
+      )}
+
+      {/* 3D Top-Down Circular Game Box Roulette */}
+      {rouletteOpen && filteredGames.length >= 2 && (
+        <GameRouletteModal
+          games={filteredGames}
+          onClose={() => setRouletteOpen(false)}
+          onOpenGameCase={handleOpenGameFromRoulette}
+          onLaunchGame={onLaunchGame}
+        />
       )}
     </div>
   );

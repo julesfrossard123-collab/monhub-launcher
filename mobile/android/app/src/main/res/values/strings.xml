@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MonHub Mobile</string>
+    <string name="title_activity_main">MonHub Mobile</string>
+    <string name="package_name">com.monhub.launcher.mobile</string>
+    <string name="custom_url_scheme">com.monhub.launcher.mobile</string>
+</resources>

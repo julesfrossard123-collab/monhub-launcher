@@ -8,6 +8,7 @@ mod movies;
 mod music;
 mod opera;
 mod player;
+mod remote;
 mod updater;
 
 use freegames::FreeGameOffer;
@@ -15,13 +16,16 @@ use friends::SteamFriend;
 use models::{
     AppConfig, CustomModProfile, DetectedTools, DriveInfo, GameEntry, ManualGame, ModGameProfile,
     MovieEntry, MusicAppStatus, MusicCollectionTrack, MusicNowPlaying, MusicTrackItem,
-    NexusModPreview, OperaBookmark, SavedWindowState, SpotifyAuthStatus,
-    SpotifyLibraryData, SteamInstallProgress, UninstalledGame,
+    NexusModPreview, OperaBookmark, RemotePairingInfo, SavedWindowState, SpotifyAuthStatus,
+    SpotifyDiscoveryResult, SpotifyLibraryData, SteamInstallProgress, UninstalledGame,
+    VideoWatchProgress,
 };
 use player::MediaProbeResult;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, PhysicalPosition, PhysicalSize, WindowEvent};
 use updater::UpdateCheckResult;
 
@@ -124,35 +128,33 @@ fn get_config() -> AppConfig {
 }
 
 #[tauri::command]
-fn save_app_config(mut new_config: AppConfig) -> Result<AppConfig, String> {
-    let existing = config::load_config();
-    // Preserve backend-managed fields so settings edits never overwrite saved monitor state or caches
-    if new_config.window_state.is_none() {
-        new_config.window_state = existing.window_state;
-    }
-    if new_config.cover_cache.is_empty() && !existing.cover_cache.is_empty() {
-        new_config.cover_cache = existing.cover_cache;
-    }
-    if new_config.steam_name_cache.is_empty() && !existing.steam_name_cache.is_empty() {
-        new_config.steam_name_cache = existing.steam_name_cache;
-    }
-    if new_config.saved_music_playlists.is_empty() && !existing.saved_music_playlists.is_empty() {
-        new_config.saved_music_playlists = existing.saved_music_playlists;
-    }
-    if new_config.spotify_client_id.is_none() && existing.spotify_client_id.is_some() {
-        new_config.spotify_client_id = existing.spotify_client_id;
-    }
-    if new_config.spotify_access_token.is_none() && existing.spotify_access_token.is_some() {
-        new_config.spotify_access_token = existing.spotify_access_token;
-    }
-    if new_config.spotify_refresh_token.is_none() && existing.spotify_refresh_token.is_some() {
-        new_config.spotify_refresh_token = existing.spotify_refresh_token;
-    }
-    if new_config.spotify_token_expires_at == 0 && existing.spotify_token_expires_at > 0 {
-        new_config.spotify_token_expires_at = existing.spotify_token_expires_at;
-    }
-    config::save_config(&new_config)?;
-    Ok(new_config)
+fn save_app_config(new_config: AppConfig) -> Result<AppConfig, String> {
+    config::update_config(|existing| {
+        // Preserve backend-owned state/tokens/caches unconditionally so stale frontend snapshots
+        // can never resurrect disconnected Spotify tokens or clobber saved window state & caches.
+        let window_state = existing.window_state.clone();
+        let cover_cache = existing.cover_cache.clone();
+        let steam_name_cache = existing.steam_name_cache.clone();
+        let saved_music_playlists = existing.saved_music_playlists.clone();
+        let spotify_client_id = existing.spotify_client_id.clone();
+        let spotify_access_token = existing.spotify_access_token.clone();
+        let spotify_refresh_token = existing.spotify_refresh_token.clone();
+        let spotify_token_expires_at = existing.spotify_token_expires_at;
+        let remote_server = existing.remote_server.clone();
+        let video_progress = existing.video_progress.clone();
+
+        *existing = new_config;
+        existing.window_state = window_state;
+        existing.cover_cache = cover_cache;
+        existing.steam_name_cache = steam_name_cache;
+        existing.saved_music_playlists = saved_music_playlists;
+        existing.spotify_client_id = spotify_client_id;
+        existing.spotify_access_token = spotify_access_token;
+        existing.spotify_refresh_token = spotify_refresh_token;
+        existing.spotify_token_expires_at = spotify_token_expires_at;
+        existing.remote_server = remote_server;
+        existing.video_progress = video_progress;
+    })
 }
 
 #[tauri::command]
@@ -262,8 +264,15 @@ async fn get_music_now_playing() -> Option<MusicNowPlaying> {
 }
 
 #[tauri::command]
-fn send_music_media_command(action: String) -> Result<(), String> {
-    music::send_media_command(&action)
+async fn send_music_media_command(
+    action: String,
+    source: Option<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        music::send_media_command(&action, source.as_deref())
+    })
+    .await
+    .map_err(|e| format!("Erreur commande média : {}", e))?
 }
 
 #[tauri::command]
@@ -383,6 +392,27 @@ async fn spotify_smart_shuffle_boost() -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(music::spotify_smart_shuffle_boost)
         .await
         .map_err(|e| format!("Erreur shuffle intelligent : {}", e))?
+}
+
+#[tauri::command]
+async fn spotify_play_discovery_radio(mode: String) -> Result<SpotifyDiscoveryResult, String> {
+    tauri::async_runtime::spawn_blocking(move || music::spotify_play_discovery_radio(&mode))
+        .await
+        .map_err(|e| format!("Erreur radio découverte : {}", e))?
+}
+
+#[tauri::command]
+async fn spotify_check_track_liked(track_uri: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || music::spotify_check_track_liked(&track_uri))
+        .await
+        .map_err(|e| format!("Erreur vérification titre liké : {}", e))?
+}
+
+#[tauri::command]
+async fn spotify_set_track_liked(track_uri: String, liked: bool) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || music::spotify_set_track_liked(&track_uri, liked))
+        .await
+        .map_err(|e| format!("Erreur mise à jour titre liké : {}", e))?
 }
 
 #[tauri::command]
@@ -620,7 +650,9 @@ fn remove_opera_bookmark(id: String) -> Result<AppConfig, String> {
 #[tauri::command]
 fn scan_movies() -> Vec<MovieEntry> {
     let cfg = config::load_config();
-    movies::scan_movies(&cfg.movie_folders)
+    let list = movies::scan_movies(&cfg.movie_folders);
+    remote::update_catalog_cache(list.clone());
+    list
 }
 
 #[tauri::command]
@@ -674,6 +706,56 @@ async fn probe_media_tracks(video_path: String) -> Result<MediaProbeResult, Stri
     tauri::async_runtime::spawn_blocking(move || player::probe_media_tracks(&video_path))
         .await
         .map_err(|e| format!("Erreur thread ffprobe: {}", e))?
+}
+
+#[tauri::command]
+async fn get_remote_pairing_info() -> Result<RemotePairingInfo, String> {
+    tauri::async_runtime::spawn_blocking(remote::get_pairing_info)
+        .await
+        .map_err(|e| format!("Erreur thread appairage mobile: {}", e))
+}
+
+#[tauri::command]
+async fn set_remote_server_settings(
+    enabled: bool,
+    port: u16,
+    minimize_to_tray: bool,
+    auto_start_windows: bool,
+) -> Result<RemotePairingInfo, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        remote::set_remote_settings(enabled, port, minimize_to_tray, auto_start_windows)
+    })
+    .await
+    .map_err(|e| format!("Erreur thread config serveur mobile: {}", e))?
+}
+
+#[tauri::command]
+async fn regenerate_remote_token() -> Result<RemotePairingInfo, String> {
+    tauri::async_runtime::spawn_blocking(remote::regenerate_auth_token)
+        .await
+        .map_err(|e| format!("Erreur thread regénération jeton: {}", e))?
+}
+
+#[tauri::command]
+async fn configure_remote_firewall(port: u16) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || remote::configure_firewall_rule(port))
+        .await
+        .map_err(|e| format!("Erreur thread pare-feu: {}", e))?
+}
+
+#[tauri::command]
+fn get_video_progress_map() -> HashMap<String, VideoWatchProgress> {
+    config::get_video_progress_map()
+}
+
+#[tauri::command]
+fn save_video_progress(
+    media_id: String,
+    category: String,
+    position_secs: f64,
+    duration_secs: f64,
+) -> Result<Option<VideoWatchProgress>, String> {
+    config::save_video_progress(&media_id, &category, position_secs, duration_secs)
 }
 
 #[tauri::command]
@@ -828,11 +910,72 @@ async fn submit_feedback(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     player::start_media_server();
+    remote::start_if_enabled();
+    let launched_minimized = std::env::args().any(|a| a == "--minimized");
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .setup(|app| {
+        .setup(move |app| {
+            // Setup Windows System Tray icon & menu so MonHub PC stays alive for remote mobile streaming
+            let open_item = MenuItem::with_id(app, "tray_open", "Ouvrir MonHub", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(
+                app,
+                "tray_quit",
+                "Quitter MonHub (arrête le serveur mobile)",
+                true,
+                None::<&str>,
+            )?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("monhub-tray")
+                .tooltip("MonHub Launcher")
+                .menu(&tray_menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                    "tray_open" => {
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "tray_quit" => {
+                        remote::shutdown_all_hls_sessions();
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app_handle = tray.app_handle();
+                        if let Some(win) = app_handle.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app);
+
+            let cfg = config::load_config();
+            let start_hidden =
+                launched_minimized && cfg.remote_server.enabled && cfg.remote_server.minimize_to_tray;
+
             if let Some(win) = app.get_webview_window("main") {
-                restore_window_state(&win);
+                if start_hidden {
+                    let _ = win.hide();
+                } else {
+                    restore_window_state(&win);
+                }
             }
             if let Ok(mut ready) = WINDOW_READY.get_or_init(|| Mutex::new(false)).lock() {
                 *ready = true;
@@ -849,9 +992,16 @@ pub fn run() {
                 return;
             }
             match event {
-                WindowEvent::CloseRequested { .. } => {
+                WindowEvent::CloseRequested { api, .. } => {
                     if let Some(state) = capture_window_state(window) {
                         config::save_window_state(state);
+                    }
+                    let cfg = config::load_config();
+                    if cfg.remote_server.enabled && cfg.remote_server.minimize_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    } else {
+                        remote::shutdown_all_hls_sessions();
                     }
                 }
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
@@ -905,6 +1055,12 @@ pub fn run() {
             get_media_server_port,
             register_media_file,
             probe_media_tracks,
+            get_remote_pairing_info,
+            set_remote_server_settings,
+            regenerate_remote_token,
+            configure_remote_firewall,
+            get_video_progress_map,
+            save_video_progress,
             submit_feedback,
             get_app_version,
             check_for_updates,
@@ -937,6 +1093,9 @@ pub fn run() {
             set_music_repeat,
             set_music_volume,
             spotify_smart_shuffle_boost,
+            spotify_play_discovery_radio,
+            spotify_check_track_liked,
+            spotify_set_track_liked,
             spotify_start_auth,
             spotify_cancel_auth,
             spotify_get_auth_status,

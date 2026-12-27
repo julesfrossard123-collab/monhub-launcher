@@ -19,7 +19,7 @@ import {
   type OpenCaseBounds,
 } from "./GameCaseInterior";
 import { PlatformLogo } from "./PlatformLogos";
-import type { GameEntry, SteamInstallProgress, UninstalledGame } from "../types";
+import type { BoxSizePreset, GameEntry, SteamInstallProgress, UninstalledGame } from "../types";
 
 function formatPlaytime(minutes?: number | null): string {
   if (!minutes || minutes <= 0) return "Jamais joué";
@@ -765,6 +765,7 @@ export function UninstalledGamesShelf({
   searchQuery,
   sortMode,
   viewMode,
+  boxSize = "normal",
   onInstallGame,
   onNameResolved,
   onInstallCompleted,
@@ -773,6 +774,7 @@ export function UninstalledGamesShelf({
   searchQuery: string;
   sortMode: "az" | "za" | "playtime";
   viewMode: "shelf" | "grid";
+  boxSize?: BoxSizePreset;
   onInstallGame: (game: UninstalledGame) => void;
   onNameResolved: (appId: string, name: string) => void;
   onInstallCompleted?: () => void;
@@ -851,13 +853,38 @@ export function UninstalledGamesShelf({
 
       const targetCenterX = mainRect.left + mainRect.width / 2;
       const targetCenterY = mainRect.top + mainRect.height / 2;
-      const slotCenterX = slotRect ? slotRect.left + slotRect.width / 2 : targetCenterX;
+
+      // Exact steady-state expanded slot center so clicking mid-expansion or via keyboard never drifts!
+      const rootStyle = window.getComputedStyle(document.documentElement);
+      const baseBoxD = parseFloat(rootStyle.getPropertyValue("--base-box-d")) || 44;
+      const boxScale = parseFloat(rootStyle.getPropertyValue("--box-scale")) || 1;
+      const boxD = baseBoxD * boxScale;
+      const expandedSlotW = boxW + 40;
+      let slotCenterX = slotRect ? slotRect.left + expandedSlotW / 2 : targetCenterX;
+      const rowEl = slotEl?.parentElement;
+      if (slotEl && rowEl && rowEl.classList.contains("shelf-perspective")) {
+        const rowRect = rowEl.getBoundingClientRect();
+        const rowStyle = window.getComputedStyle(rowEl);
+        const padLeft = parseFloat(rowStyle.paddingLeft) || 24;
+        const colGap = parseFloat(rowStyle.columnGap) || 2;
+        const slotIndex = Array.prototype.indexOf.call(rowEl.children, slotEl);
+        if (slotIndex >= 0) {
+          const collapsedSlotW = boxD + 3;
+          const steadyLeft =
+            rowRect.left + padLeft - rowEl.scrollLeft + slotIndex * (collapsedSlotW + colGap);
+          slotCenterX = steadyLeft + expandedSlotW / 2;
+        }
+      }
       const slotCenterY = slotRect ? slotRect.bottom - boxH / 2 : targetCenterY;
 
       const dx = Math.round(targetCenterX - slotCenterX);
       const dy = Math.round(targetCenterY - slotCenterY);
-      const targetH = Math.min(mainRect.height * 0.74, 860);
-      const zoomScale = Number(Math.max(1.4, Math.min(2.6, targetH / boxH)).toFixed(3));
+      const targetH = Math.min(mainRect.height * 0.68, 780);
+      const maxHeightScale = targetH / boxH;
+      const maxWidthScale = Math.max(0.85, (mainRect.width - 72) / (boxW * 2.06));
+      const zoomScale = Number(
+        Math.max(1.0, Math.min(2.4, maxHeightScale, maxWidthScale)).toFixed(3)
+      );
       const halfZoomW = Math.round((boxW * zoomScale) / 2);
 
       setActiveCase({ game, rowIdx, stage: "zoomed", dx, dy, zoomScale, halfZoomW });
@@ -905,10 +932,13 @@ export function UninstalledGamesShelf({
         width: window.innerWidth,
         height: window.innerHeight - 92,
       };
-      const height = Math.max(520, Math.min(mainRect.height * 0.74, 840));
-      const width = Math.min(mainRect.width - 64, height * 1.41);
-      const left = mainRect.left + (mainRect.width - width) / 2;
-      const top = mainRect.top + (mainRect.height - height) / 2;
+      const targetH = Math.min(mainRect.height * 0.68, 780);
+      const singleW = Math.round(targetH * (224 / 318));
+      const maxDoubleW = Math.max(360, mainRect.width - 72);
+      const width = Math.min(singleW * 2, maxDoubleW);
+      const height = Math.round((width / 2) * (318 / 224));
+      const left = Math.round(mainRect.left + (mainRect.width - width) / 2);
+      const top = Math.round(mainRect.top + (mainRect.height - height) / 2);
       setHdBounds({ left, top, width, height });
       setActiveCase({
         game,
@@ -933,6 +963,8 @@ export function UninstalledGamesShelf({
       return;
     }
     clearCaseTimers();
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && typeof focused.blur === "function") focused.blur();
     const wasHD = activeCase.stage === "open-hd";
     const fromGrid = activeCase.rowIdx === -1;
     resetHdCaseTilt();
@@ -1023,29 +1055,6 @@ export function UninstalledGamesShelf({
 
   useEffect(() => () => clearCaseTimers(), [clearCaseTimers]);
 
-  // Compute exact number of boxes that fit cleanly on a single non-wrapping shelf
-  // (including space for 1 hovered expanded box) so hovering NEVER wraps or shifts rows below.
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const recalc = () => {
-      const w = el.clientWidth;
-      if (w <= 0) return;
-      const vw = window.innerWidth;
-      const boxW = vw >= 1900 ? 268 : vw >= 1500 ? 224 : 184;
-      const boxD = vw >= 1900 ? 52 : vw >= 1500 ? 44 : 36;
-      const spineStep = boxD + 5; // box-d + 3px slot + 2px gap
-      const hoveredWidth = boxW + 44; // box-w + 40px + safety margin
-      const usable = Math.max(0, w - 56 - hoveredWidth);
-      const count = Math.max(6, Math.min(28, Math.floor(usable / spineStep) + 1));
-      setBoxesPerRow(count);
-    };
-    recalc();
-    const ro = new ResizeObserver(recalc);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
   // Lazily resolve real Steam names when viewing the Non installés category
   useEffect(() => {
     let cancelled = false;
@@ -1093,6 +1102,32 @@ export function UninstalledGamesShelf({
       return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
     });
   }, [games, searchQuery, sortMode]);
+
+  // Compute exact number of boxes that fit cleanly on a single non-wrapping shelf
+  // (including space for 1 hovered expanded box) so hovering NEVER wraps or shifts rows below.
+  const hasVisibleShelf = filtered.length > 0;
+  useEffect(() => {
+    if (!hasVisibleShelf) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const recalc = () => {
+      const w = el.clientWidth;
+      if (w <= 0) return;
+      const vw = window.innerWidth;
+      const scale = boxSize === "compact" ? 0.84 : boxSize === "large" ? 1.14 : 1;
+      const boxW = (vw >= 1900 ? 268 : vw >= 1500 ? 224 : 184) * scale;
+      const boxD = (vw >= 1900 ? 52 : vw >= 1500 ? 44 : 36) * scale;
+      const spineStep = boxD + 5; // box-d + 3px slot + 2px gap
+      const hoveredWidth = boxW + 44; // box-w + 40px + safety margin
+      const usable = Math.max(0, w - 56 - hoveredWidth);
+      const count = Math.max(3, Math.min(28, Math.floor(usable / spineStep) + 1));
+      setBoxesPerRow(count);
+    };
+    recalc();
+    const ro = new ResizeObserver(recalc);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasVisibleShelf, viewMode, boxSize]);
 
   const displayed = useMemo(() => filtered.slice(0, visibleLimit), [filtered, visibleLimit]);
 
@@ -1389,9 +1424,10 @@ export function UninstalledGamesShelf({
 
       {/* Studio Backdrop & Seamless 1:1 Hi-DPI Hero-Swap Opened Box with Live Filling Optical Disc */}
       {activeCase && (
-        <>
+        <div
+          data-gamepad-modal={activeCase.stage !== "returning" ? "true" : undefined}
+        >
           <div
-            data-gamepad-modal="true"
             onClick={closeActiveCase}
             className={`fixed inset-0 z-40 transition-opacity duration-350 ${
               activeCase.stage === "zoomed" ||
@@ -1440,7 +1476,7 @@ export function UninstalledGamesShelf({
             game={toGameEntryShim(activeCase.game)}
             visible={launchCurtainVisible}
           />
-        </>
+        </div>
       )}
     </div>
   );

@@ -14,11 +14,12 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { MediaCategory, MovieEntry } from "../types";
+import type { MediaCategory, MovieEntry, VideoWatchProgress } from "../types";
 
 interface MoviesViewProps {
   movies: MovieEntry[];
   folders: string[];
+  videoProgress?: Record<string, VideoWatchProgress>;
   searchQuery: string;
   loading: boolean;
   onAddFolder: (folder: string) => Promise<void>;
@@ -51,11 +52,22 @@ function formatDate(ts: number): string {
   }
 }
 
+function formatResumeTime(secs: number): string {
+  const total = Math.floor(secs);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
 type VideoSort = "recent" | "oldest" | "size" | "az";
 
 export function MoviesView({
   movies,
   folders,
+  videoProgress = {},
   searchQuery,
   loading,
   onAddFolder,
@@ -155,7 +167,22 @@ export function MoviesView({
     [filteredMovies, visibleLimit]
   );
 
+  const thumbQueueRef = useRef<string[]>([]);
+  const thumbWorkerRunningRef = useRef(false);
+  const mountedRef = useRef(true);
+  const onThumbsExtractedRef = useRef(onThumbsExtracted);
+  onThumbsExtractedRef.current = onThumbsExtracted;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      thumbQueueRef.current = [];
+    };
+  }, []);
+
   // Extract native Windows Explorer thumbnails for visible videos lacking a cached thumbnail
+  // Driven by a persistent queue so state updates after batch #1 never cancel subsequent batches!
   useEffect(() => {
     const missing = displayedMovies
       .filter((m) => !m.thumbPath && !attemptedRef.current.has(m.filePath))
@@ -165,33 +192,35 @@ export function MoviesView({
 
     for (const p of missing) {
       attemptedRef.current.add(p);
+      thumbQueueRef.current.push(p);
     }
 
-    let cancelled = false;
+    if (thumbWorkerRunningRef.current) return;
+    thumbWorkerRunningRef.current = true;
     setExtractingThumbs(true);
 
     (async () => {
       try {
         const BATCH = 20;
-        for (let i = 0; i < missing.length; i += BATCH) {
-          if (cancelled) break;
-          const chunk = missing.slice(i, i + BATCH);
-          const extracted = await api.extractVideoThumbnails(chunk);
-          if (!cancelled && Object.keys(extracted).length > 0) {
-            onThumbsExtracted(extracted);
+        while (mountedRef.current && thumbQueueRef.current.length > 0) {
+          const chunk = thumbQueueRef.current.splice(0, BATCH);
+          try {
+            const extracted = await api.extractVideoThumbnails(chunk);
+            if (mountedRef.current && Object.keys(extracted).length > 0) {
+              onThumbsExtractedRef.current(extracted);
+            }
+          } catch {
+            // ignore individual batch failure and continue draining remaining batches
           }
         }
-      } catch {
-        // ignore extraction errors
       } finally {
-        if (!cancelled) setExtractingThumbs(false);
+        thumbWorkerRunningRef.current = false;
+        if (mountedRef.current) {
+          setExtractingThumbs(false);
+        }
       }
     })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [displayedMovies, onThumbsExtracted]);
+  }, [displayedMovies]);
 
   const handlePickFolder = async () => {
     const folder = await api.pickFolder("Choisir un dossier de films ou captures");
@@ -242,6 +271,11 @@ export function MoviesView({
             const isCapture = movie.category === "capture";
             const isMovie = movie.category === "movie";
             const thumbSrc = api.toAssetUrl(movie.thumbPath);
+            const prog = movie.mediaId ? videoProgress[movie.mediaId] : undefined;
+            const progPct =
+              prog && prog.durationSecs > 0
+                ? Math.min(100, Math.max(0, (prog.positionSecs / prog.durationSecs) * 100))
+                : 0;
 
             return (
               <div
@@ -338,9 +372,23 @@ export function MoviesView({
                   <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/45 opacity-0 transition-opacity group-hover:opacity-100">
                     <span className="flex items-center gap-2 rounded-xl bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 shadow-lg">
                       <Play className="h-3.5 w-3.5 fill-current" />
-                      Lire
+                      {prog ? `Reprendre (${formatResumeTime(prog.positionSecs)})` : "Lire"}
                     </span>
                   </div>
+
+                  {prog && progPct > 0 && (
+                    <>
+                      <span className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 rounded-md bg-indigo-600/90 px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                        Reprendre • {formatResumeTime(prog.positionSecs)}
+                      </span>
+                      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-1 bg-black/60">
+                        <div
+                          className="h-full bg-indigo-500"
+                          style={{ width: `${progPct.toFixed(1)}%` }}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="p-3.5">

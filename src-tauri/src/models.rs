@@ -41,6 +41,8 @@ pub struct OperaBookmark {
 #[serde(rename_all = "camelCase")]
 pub struct MovieEntry {
     pub id: String,
+    #[serde(default)]
+    pub media_id: String,
     pub title: String,
     pub file_name: String,
     pub file_path: String,
@@ -244,6 +246,8 @@ pub struct MusicNowPlaying {
     #[serde(default)]
     pub shuffle_state: bool,
     #[serde(default)]
+    pub smart_shuffle_state: Option<bool>,
+    #[serde(default)]
     pub repeat_state: String, // "off" | "context" | "track"
     #[serde(default)]
     pub volume_percent: Option<u32>,
@@ -288,6 +292,16 @@ pub struct SpotifyLibraryData {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SpotifyDiscoveryResult {
+    pub message: String,
+    pub mode: String,
+    pub themes: Vec<String>,
+    pub track_count: usize,
+    pub first_cover_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MusicCollectionTrack {
     pub id: String,
     pub title: String,
@@ -319,6 +333,211 @@ pub struct MusicTrackItem {
 
 fn default_music_service() -> String {
     "spotify".to_string()
+}
+
+fn default_accent_hex() -> String {
+    "#6366f1".to_string()
+}
+
+fn default_secondary_hex() -> String {
+    "#a855f7".to_string()
+}
+
+fn default_bg_effect() -> String {
+    "none".to_string()
+}
+
+fn default_bg_effect_intensity() -> u32 {
+    55
+}
+
+fn default_shelf_material() -> String {
+    "walnut".to_string()
+}
+
+fn default_shelf_led_mode() -> String {
+    "accent".to_string()
+}
+
+fn default_shelf_led_hex() -> String {
+    "#ffffff".to_string()
+}
+
+fn default_shelf_led_intensity() -> u32 {
+    80
+}
+
+fn default_box_size() -> String {
+    "normal".to_string()
+}
+
+fn default_shelf_glass_opacity() -> u32 {
+    92
+}
+
+fn default_ui_radius() -> String {
+    "balanced".to_string()
+}
+
+fn default_ui_font() -> String {
+    "modern".to_string()
+}
+
+fn default_startup_tab() -> String {
+    "games".to_string()
+}
+
+fn default_tab_order() -> Vec<String> {
+    vec![
+        "games".to_string(),
+        "mods".to_string(),
+        "free".to_string(),
+        "friends".to_string(),
+        "movies".to_string(),
+        "music".to_string(),
+        "opera".to_string(),
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedAppearancePreset {
+    pub id: String,
+    pub name: String,
+    pub appearance: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppearanceConfig {
+    #[serde(default = "default_accent_hex")]
+    pub accent_hex: String,
+    #[serde(default = "default_secondary_hex")]
+    pub secondary_hex: String,
+    #[serde(default)]
+    pub chameleon_mode: bool,
+    #[serde(default = "default_bg_effect")]
+    pub bg_effect: String,
+    #[serde(default = "default_bg_effect_intensity")]
+    pub bg_effect_intensity: u32,
+    #[serde(default)]
+    pub bg_media_path: Option<String>,
+    #[serde(default = "default_bg_blur")]
+    pub bg_blur: u32,
+    #[serde(default = "default_bg_dim")]
+    pub bg_dim: u32,
+    #[serde(default = "default_shelf_material")]
+    pub shelf_material: String,
+    #[serde(default = "default_shelf_led_mode")]
+    pub shelf_led_mode: String,
+    #[serde(default = "default_shelf_led_hex")]
+    pub shelf_led_hex: String,
+    #[serde(default = "default_shelf_led_intensity")]
+    pub shelf_led_intensity: u32,
+    #[serde(default = "default_box_size")]
+    pub box_size: String,
+    #[serde(default = "default_shelf_glass_opacity")]
+    pub shelf_glass_opacity: u32,
+    #[serde(default = "default_ui_radius")]
+    pub ui_radius: String,
+    #[serde(default = "default_ui_font")]
+    pub ui_font: String,
+    #[serde(default = "default_startup_tab")]
+    pub startup_tab: String,
+    #[serde(default)]
+    pub hidden_tabs: Vec<String>,
+    #[serde(default = "default_tab_order")]
+    pub tab_order: Vec<String>,
+    #[serde(default)]
+    pub custom_presets: Vec<SavedAppearancePreset>,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            accent_hex: default_accent_hex(),
+            secondary_hex: default_secondary_hex(),
+            chameleon_mode: false,
+            bg_effect: default_bg_effect(),
+            bg_effect_intensity: default_bg_effect_intensity(),
+            bg_media_path: None,
+            bg_blur: default_bg_blur(),
+            bg_dim: default_bg_dim(),
+            shelf_material: default_shelf_material(),
+            shelf_led_mode: default_shelf_led_mode(),
+            shelf_led_hex: default_shelf_led_hex(),
+            shelf_led_intensity: default_shelf_led_intensity(),
+            box_size: default_box_size(),
+            shelf_glass_opacity: default_shelf_glass_opacity(),
+            ui_radius: default_ui_radius(),
+            ui_font: default_ui_font(),
+            startup_tab: default_startup_tab(),
+            hidden_tabs: Vec::new(),
+            tab_order: default_tab_order(),
+            custom_presets: Vec::new(),
+        }
+    }
+}
+
+fn default_remote_port() -> u16 {
+    38420
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteServerConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_remote_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub auth_token: String,
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
+    #[serde(default)]
+    pub auto_start_windows: bool,
+}
+
+impl Default for RemoteServerConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_remote_port(),
+            auth_token: String::new(),
+            minimize_to_tray: true,
+            auto_start_windows: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoWatchProgress {
+    pub position_secs: f64,
+    pub duration_secs: f64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemotePairingInfo {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub pc_name: String,
+    pub auth_token: String,
+    pub minimize_to_tray: bool,
+    pub auto_start_windows: bool,
+    pub lan_url: Option<String>,
+    pub tailscale_url: Option<String>,
+    pub tailscale_connected: bool,
+    pub ffmpeg_available: bool,
+    pub hw_encoder: String,
+    pub qr_payload: String,
 }
 
 fn default_bookmarks() -> Vec<OperaBookmark> {
@@ -405,6 +624,12 @@ pub struct AppConfig {
     pub spotify_refresh_token: Option<String>,
     #[serde(default)]
     pub spotify_token_expires_at: u64,
+    #[serde(default)]
+    pub appearance: Option<AppearanceConfig>,
+    #[serde(default)]
+    pub remote_server: RemoteServerConfig,
+    #[serde(default)]
+    pub video_progress: HashMap<String, VideoWatchProgress>,
 }
 
 impl Default for AppConfig {
@@ -439,6 +664,9 @@ impl Default for AppConfig {
             spotify_access_token: None,
             spotify_refresh_token: None,
             spotify_token_expires_at: 0,
+            appearance: None,
+            remote_server: RemoteServerConfig::default(),
+            video_progress: HashMap::new(),
         }
     }
 }

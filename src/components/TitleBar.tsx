@@ -32,6 +32,8 @@ interface TitleBarProps {
   onlineFriendsCount: number;
   moviesCount: number;
   hasUpdateAvailable: boolean;
+  tabOrder?: ActiveTab[];
+  hiddenTabs?: ActiveTab[];
 }
 
 export function TitleBar({
@@ -47,6 +49,8 @@ export function TitleBar({
   onlineFriendsCount,
   moviesCount,
   hasUpdateAvailable,
+  tabOrder,
+  hiddenTabs,
 }: TitleBarProps) {
   const [maximized, setMaximized] = useState(false);
   const browser = getBrowserMeta(browserId);
@@ -74,20 +78,36 @@ export function TitleBar({
     getCurrentWindow().close().catch(() => {});
   };
 
-  const tabs: {
-    id: ActiveTab;
-    label: string;
-    icon: typeof Gamepad2;
-    badge?: number;
-  }[] = [
-    { id: "games", label: "Bibliothèque", icon: Gamepad2, badge: gamesCount },
-    { id: "mods", label: "Mods", icon: Layers },
-    { id: "free", label: "Gratuits", icon: Gift, badge: freeGamesCount || undefined },
-    { id: "friends", label: "Amis", icon: Users, badge: onlineFriendsCount || undefined },
-    { id: "movies", label: "Vidéos / Films", icon: Film, badge: moviesCount },
-    { id: "music", label: "Musique", icon: Music },
-    { id: "opera", label: browser.shortName, icon: Compass },
-  ];
+  const allTabs: Record<
+    string,
+    {
+      id: ActiveTab;
+      label: string;
+      icon: typeof Gamepad2;
+      badge?: number;
+    }
+  > = {
+    games: { id: "games", label: "Bibliothèque", icon: Gamepad2, badge: gamesCount },
+    mods: { id: "mods", label: "Mods", icon: Layers },
+    free: { id: "free", label: "Gratuits", icon: Gift, badge: freeGamesCount || undefined },
+    friends: { id: "friends", label: "Amis", icon: Users, badge: onlineFriendsCount || undefined },
+    movies: { id: "movies", label: "Vidéos / Films", icon: Film, badge: moviesCount },
+    music: { id: "music", label: "Musique", icon: Music },
+    opera: { id: "opera", label: browser.shortName, icon: Compass },
+  };
+
+  const defaultOrder: ActiveTab[] = ["games", "mods", "free", "friends", "movies", "music", "opera"];
+  const orderedIds: ActiveTab[] = [];
+  for (const id of tabOrder || defaultOrder) {
+    if (allTabs[id] && !orderedIds.includes(id)) orderedIds.push(id);
+  }
+  for (const id of defaultOrder) {
+    if (!orderedIds.includes(id)) orderedIds.push(id);
+  }
+  const hiddenSet = new Set<ActiveTab>(hiddenTabs || []);
+  const tabs = orderedIds
+    .filter((id) => id === "games" || !hiddenSet.has(id))
+    .map((id) => allTabs[id]);
 
   return (
     <header
@@ -104,7 +124,7 @@ export function TitleBar({
           <div
             className="flex h-8 w-8 items-center justify-center rounded-xl shadow-lg"
             style={{
-              background: "linear-gradient(135deg, var(--accent), #a855f7)",
+              background: "linear-gradient(135deg, var(--accent), var(--accent-2))",
               boxShadow: "0 0 18px var(--accent-glow)",
             }}
           >
@@ -115,7 +135,10 @@ export function TitleBar({
           </span>
         </div>
 
-        <nav className="flex items-center gap-1 rounded-2xl border border-white/8 bg-black/35 p-1">
+        <nav
+          onDoubleClick={(e) => e.stopPropagation()}
+          className="flex items-center gap-1 rounded-2xl border border-white/8 bg-black/35 p-1"
+        >
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -152,7 +175,10 @@ export function TitleBar({
       {/* Right: Search + Refresh + Settings + Custom Window Controls */}
       <div className="flex items-center gap-2">
         {activeTab !== "settings" && (
-          <div className="relative hidden w-48 lg:block xl:w-64">
+          <div
+            onDoubleClick={(e) => e.stopPropagation()}
+            className="relative hidden w-48 lg:block xl:w-64"
+          >
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
             <input
               type="text"

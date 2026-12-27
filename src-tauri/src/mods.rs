@@ -3,15 +3,135 @@ use crate::models::{AppConfig, ModEntry, ModGameProfile, NexusModPreview};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 static NEXUS_GAME_CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
 static NEXUS_MODS_CACHE: OnceLock<Mutex<HashMap<String, Vec<NexusModPreview>>>> = OnceLock::new();
+static REGISTERED_MOD_PROFILES: OnceLock<Mutex<Vec<(PathBuf, PathBuf, String)>>> = OnceLock::new();
+
+const BANNERLORD_VANILLA_MODULES: &[&str] = &[
+    "native",
+    "sandbox",
+    "sandboxcore",
+    "storymode",
+    "custombattle",
+    "birthanddeath",
+    "multiplayer",
+    "fastmode",
+    "navaldlc",
+];
+
+fn is_protected_vanilla_entry(root: &Path, file_name: &str) -> bool {
+    let root_leaf = root
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if root_leaf == "modules" {
+        let lower = file_name.to_ascii_lowercase();
+        if BANNERLORD_VANILLA_MODULES.contains(&lower.as_str()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_symlink_or_junction(path: &Path) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        }
+        Err(_) => false,
+    }
+}
+
+fn validate_single_normal_filename(file_name: &str) -> Result<&str, String> {
+    if file_name.is_empty() || file_name.contains('\0') {
+        return Err("Nom de fichier mod invalide.".to_string());
+    }
+    let mut comps = Path::new(file_name).components();
+    match (comps.next(), comps.next()) {
+        (Some(Component::Normal(_)), None) => Ok(file_name),
+        _ => Err(format!("Nom de fichier non autorisé : {}", file_name)),
+    }
+}
+
+fn normalize_path_key(path: &Path) -> String {
+    let resolved = if let Ok(c) = fs::canonicalize(path) {
+        c
+    } else {
+        // Canonicalize the nearest existing ancestor and re-append remaining normal components
+        let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+        let mut cur = path;
+        let base = loop {
+            if let Ok(c) = fs::canonicalize(cur) {
+                break c;
+            }
+            match (cur.file_name(), cur.parent()) {
+                (Some(name), Some(parent)) => {
+                    suffix.push(name.to_os_string());
+                    cur = parent;
+                }
+                _ => break path.to_path_buf(),
+            }
+        };
+        let mut rebuilt = base;
+        for part in suffix.into_iter().rev() {
+            rebuilt.push(part);
+        }
+        rebuilt
+    };
+
+    let s = resolved.to_string_lossy().to_string();
+    let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+    stripped
+        .replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn registered_profiles_lock() -> &'static Mutex<Vec<(PathBuf, PathBuf, String)>> {
+    REGISTERED_MOD_PROFILES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn find_registered_profile_in_cache(
+    root_key: &str,
+    backup_key: Option<&str>,
+) -> Option<(PathBuf, PathBuf, String)> {
+    let guard = registered_profiles_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard
+        .iter()
+        .find(|(r, b, _)| {
+            normalize_path_key(r) == root_key
+                && backup_key.map_or(true, |bk| normalize_path_key(b) == bk)
+        })
+        .cloned()
+}
+
+fn resolve_registered_profile(
+    root_path: &str,
+    backup_path: Option<&str>,
+) -> Result<(PathBuf, PathBuf, String), String> {
+    let root_key = normalize_path_key(Path::new(root_path));
+    let backup_key = backup_path.map(|b| normalize_path_key(Path::new(b)));
+    if let Some(found) = find_registered_profile_in_cache(&root_key, backup_key.as_deref()) {
+        return Ok(found);
+    }
+    // Cold cache or newly added profile: refresh once from config
+    let cfg = crate::config::load_config();
+    let _ = scan_mod_profiles(&cfg);
+    find_registered_profile_in_cache(&root_key, backup_key.as_deref())
+        .ok_or_else(|| "Dossier de mods non reconnu ou non autorisé.".to_string())
+}
 
 const GTAV_MOD_EXACT: &[&str] = &[
     "mods",
@@ -136,8 +256,8 @@ fn known_nexus_game(name: &str) -> Option<(&'static str, Option<&'static str>)> 
         ("garrys mod", "garrysmod", Some("garrysmod\\addons")),
         ("left 4 dead 2", "left4dead2", Some("left4dead2\\addons")),
         ("counter strike 2", "counterstrike2", Some("mods")),
-        ("dying light 2", "dyinglight2", Some("ph\\source")),
-        ("dying light", "dyinglight", Some("DW\\Data")),
+        ("dying light 2", "dyinglight2", Some("mods")),
+        ("dying light", "dyinglight", Some("mods")),
         ("far cry 5", "farcry5", Some("mods")),
         ("far cry 6", "farcry6", Some("mods")),
         ("assassins creed valhalla", "assassinscreedvalhalla", Some("mods")),
@@ -147,7 +267,7 @@ fn known_nexus_game(name: &str) -> Option<(&'static str, Option<&'static str>)> 
         ("kingdom come deliverance", "kingdomcomedeliverance", Some("Mods")),
         ("kingdom come deliverance ii", "kingdomcomedeliverance2", Some("Mods")),
         ("dragon ball sparking zero", "dragonballsparkingzero", Some("SparkingZERO\\Content\\Paks\\~mods")),
-        ("helldivers 2", "helldivers2", Some("data")),
+        ("helldivers 2", "helldivers2", Some("mods")),
         ("marvels spider man remastered", "marvelsspidermanremastered", Some("mods")),
         ("god of war", "godofwar", Some("mods")),
         ("dark souls iii", "darksouls3", Some("mods")),
@@ -439,7 +559,11 @@ fn scan_profile(
         for entry in entries.flatten() {
             let p = entry.path();
             let fname = entry.file_name().to_string_lossy().to_string();
-            if fname.starts_with("_MonHub_") || fname == "_disabled" || fname.starts_with('.') {
+            if fname.starts_with("_MonHub_")
+                || fname == "_disabled"
+                || fname.starts_with('.')
+                || is_protected_vanilla_entry(&root, &fname)
+            {
                 continue;
             }
             let include = if kind == "gtav" {
@@ -752,6 +876,34 @@ pub fn scan_mod_profiles(config: &AppConfig) -> Vec<ModGameProfile> {
         }
 
         // Resolve safe mod folder for this game
+        if domain == "gta5" {
+            if let Some(install_dir) = &game.install_dir {
+                let base = PathBuf::from(install_dir);
+                let key = base.to_string_lossy().to_lowercase();
+                if base.exists() && seen_roots.insert(key) {
+                    let backup = base
+                        .parent()
+                        .map(|p| p.join("_MonHub_VanillaBackup_gtav"))
+                        .unwrap_or_else(|| base.join("_MonHub_Disabled"));
+                    let cover = game.cover_url.clone().or(game.cover_path.clone());
+                    profiles.push(scan_profile(
+                        "gtav-detected".to_string(),
+                        game.name.clone(),
+                        "gtav",
+                        "nexus",
+                        base,
+                        backup,
+                        Some("gta5".to_string()),
+                        None,
+                        None,
+                        cover,
+                        None,
+                    ));
+                }
+            }
+            continue;
+        }
+
         let mod_root: Option<PathBuf> = if domain == "beamngdrive" {
             find_beamng_mods_dir()
         } else if domain == "farmingsimulator22" {
@@ -895,6 +1047,21 @@ pub fn scan_mod_profiles(config: &AppConfig) -> Vec<ModGameProfile> {
         }
     }
 
+    // Cache authoritative (root, backup, kind) tuples for IPC path validation
+    {
+        let mut guard = registered_profiles_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard.clear();
+        for p in &profiles {
+            guard.push((
+                PathBuf::from(&p.root_path),
+                PathBuf::from(&p.backup_path),
+                p.kind.clone(),
+            ));
+        }
+    }
+
     profiles
 }
 
@@ -904,30 +1071,47 @@ pub fn toggle_single_mod(
     file_name: &str,
     enable: bool,
 ) -> Result<(), String> {
-    let root = Path::new(root_path);
-    let backup = Path::new(backup_path);
-    fs::create_dir_all(root)
+    let safe_name = validate_single_normal_filename(file_name)?;
+    let (root, backup, reg_kind) = resolve_registered_profile(root_path, Some(backup_path))?;
+
+    if is_protected_vanilla_entry(&root, safe_name) {
+        return Err(format!(
+            "{} est un module officiel protégé du jeu et ne peut pas être déplacé.",
+            safe_name
+        ));
+    }
+    if reg_kind == "gtav" && !is_gtav_mod_item(safe_name) {
+        return Err(format!(
+            "{} n'est pas reconnu comme fichier mod GTA V.",
+            safe_name
+        ));
+    }
+
+    fs::create_dir_all(&root)
         .map_err(|e| format!("Impossible de créer le dossier mods : {}", e))?;
-    fs::create_dir_all(backup)
+    fs::create_dir_all(&backup)
         .map_err(|e| format!("Impossible de créer le dossier de sauvegarde : {}", e))?;
 
     let (src, dst) = if enable {
-        (backup.join(file_name), root.join(file_name))
+        (backup.join(safe_name), root.join(safe_name))
     } else {
-        (root.join(file_name), backup.join(file_name))
+        (root.join(safe_name), backup.join(safe_name))
     };
 
     if !src.exists() {
         return Err(format!("Fichier introuvable : {}", src.to_string_lossy()));
     }
+    if is_symlink_or_junction(&src) {
+        return Err("Lien symbolique ou jonction non pris en charge par sécurité.".to_string());
+    }
     if dst.exists() {
-        return Err(format!("Un fichier du même nom existe déjà : {}", file_name));
+        return Err(format!("Un fichier du même nom existe déjà : {}", safe_name));
     }
 
     fs::rename(&src, &dst).map_err(|e| {
         format!(
             "Impossible de déplacer {} (vérifie que le jeu est fermé) : {}",
-            file_name, e
+            safe_name, e
         )
     })
 }
@@ -935,28 +1119,31 @@ pub fn toggle_single_mod(
 pub fn set_vanilla_mode(
     root_path: &str,
     backup_path: &str,
-    kind: &str,
+    _kind: &str,
     vanilla: bool,
 ) -> Result<String, String> {
-    let root = Path::new(root_path);
-    let backup = Path::new(backup_path);
-    fs::create_dir_all(root)
+    let (root, backup, reg_kind) = resolve_registered_profile(root_path, Some(backup_path))?;
+    fs::create_dir_all(&root)
         .map_err(|e| format!("Impossible de créer le dossier mods : {}", e))?;
-    fs::create_dir_all(backup)
+    fs::create_dir_all(&backup)
         .map_err(|e| format!("Impossible de créer le dossier backup : {}", e))?;
 
     let mut moved = 0usize;
 
     if vanilla {
-        let Ok(entries) = fs::read_dir(root) else {
+        let Ok(entries) = fs::read_dir(&root) else {
             return Err("Impossible de lire le dossier du jeu.".to_string());
         };
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
-            if fname.starts_with("_MonHub_") || fname == "_disabled" || fname.starts_with('.') {
+            if fname.starts_with("_MonHub_")
+                || fname == "_disabled"
+                || fname.starts_with('.')
+                || is_protected_vanilla_entry(&root, &fname)
+            {
                 continue;
             }
-            let should_move = if kind == "gtav" {
+            let should_move = if reg_kind == "gtav" {
                 is_gtav_mod_item(&fname)
             } else {
                 true
@@ -965,6 +1152,9 @@ pub fn set_vanilla_mode(
                 continue;
             }
             let src = entry.path();
+            if is_symlink_or_junction(&src) {
+                continue;
+            }
             let dst = backup.join(&fname);
             if !dst.exists() {
                 fs::rename(&src, &dst).map_err(|e| {
@@ -981,7 +1171,7 @@ pub fn set_vanilla_mode(
             moved
         ))
     } else {
-        let Ok(entries) = fs::read_dir(backup) else {
+        let Ok(entries) = fs::read_dir(&backup) else {
             return Ok("Aucun mod en réserve à réactiver.".to_string());
         };
         for entry in entries.flatten() {
@@ -990,6 +1180,9 @@ pub fn set_vanilla_mode(
                 continue;
             }
             let src = entry.path();
+            if is_symlink_or_junction(&src) {
+                continue;
+            }
             let dst = root.join(&fname);
             if !dst.exists() {
                 fs::rename(&src, &dst).map_err(|e| {
@@ -1006,17 +1199,22 @@ pub fn set_vanilla_mode(
 }
 
 pub fn add_mod_file(root_path: &str, source_path: &str) -> Result<(), String> {
+    let (root, _, _) = resolve_registered_profile(root_path, None)?;
     let src = Path::new(source_path);
-    if !src.exists() {
-        return Err("Fichier mod introuvable.".to_string());
+    if !src.is_file() || is_symlink_or_junction(src) {
+        return Err("Fichier mod introuvable ou invalide.".to_string());
     }
-    let root = Path::new(root_path);
-    fs::create_dir_all(root)
+    fs::create_dir_all(&root)
         .map_err(|e| format!("Impossible de créer le dossier mods : {}", e))?;
     let fname = src
         .file_name()
+        .and_then(|s| s.to_str())
         .ok_or_else(|| "Nom de fichier invalide.".to_string())?;
-    let dst = root.join(fname);
+    let safe_name = validate_single_normal_filename(fname)?;
+    if is_protected_vanilla_entry(&root, safe_name) {
+        return Err("Impossible d'écraser un module officiel du jeu.".to_string());
+    }
+    let dst = root.join(safe_name);
     fs::copy(src, &dst).map_err(|e| format!("Erreur lors de la copie du mod : {}", e))?;
     Ok(())
 }
@@ -1024,10 +1222,18 @@ pub fn add_mod_file(root_path: &str, source_path: &str) -> Result<(), String> {
 pub fn open_folder_in_explorer(folder_path: &str) -> Result<(), String> {
     let p = Path::new(folder_path);
     if !p.exists() {
-        let _ = fs::create_dir_all(p);
+        // Only auto-create directories if they belong to a registered mod profile
+        if resolve_registered_profile(folder_path, None).is_ok() {
+            let _ = fs::create_dir_all(p);
+        } else {
+            return Err("Dossier introuvable sur le disque.".to_string());
+        }
+    }
+    if !p.is_dir() {
+        return Err("Le chemin indiqué n'est pas un dossier.".to_string());
     }
     Command::new("explorer.exe")
-        .arg(folder_path)
+        .arg(p)
         .spawn()
         .map_err(|e| format!("Impossible d'ouvrir l'Explorateur : {}", e))?;
     Ok(())
@@ -1038,9 +1244,61 @@ pub fn delete_single_mod(mod_path: &str) -> Result<(), String> {
     if !p.exists() {
         return Err("Mod introuvable sur le disque.".to_string());
     }
-    if p.parent().is_none() {
-        return Err("Chemin invalide.".to_string());
+    if is_symlink_or_junction(p) {
+        return Err("Suppression refusée sur un lien symbolique ou une jonction.".to_string());
     }
+    let parent = p.parent().ok_or_else(|| "Chemin invalide.".to_string())?;
+    let fname = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Nom de fichier invalide.".to_string())?;
+    let safe_name = validate_single_normal_filename(fname)?;
+
+    // Ensure the target is a direct child of a registered mod profile's root or backup dir
+    let parent_key = normalize_path_key(parent);
+    let mut matched = {
+        let guard = registered_profiles_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .find(|(r, b, _)| {
+                normalize_path_key(r) == parent_key || normalize_path_key(b) == parent_key
+            })
+            .cloned()
+    };
+    if matched.is_none() {
+        let cfg = crate::config::load_config();
+        let _ = scan_mod_profiles(&cfg);
+        let guard = registered_profiles_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        matched = guard
+            .iter()
+            .find(|(r, b, _)| {
+                normalize_path_key(r) == parent_key || normalize_path_key(b) == parent_key
+            })
+            .cloned();
+    }
+
+    let (reg_root, _reg_backup, reg_kind) = matched.ok_or_else(|| {
+        "Suppression refusée : ce chemin n'appartient pas à un profil mod.".to_string()
+    })?;
+
+    let is_in_root = normalize_path_key(&reg_root) == parent_key;
+    if is_in_root {
+        if safe_name.starts_with("_MonHub_")
+            || safe_name == "_disabled"
+            || safe_name.starts_with('.')
+            || is_protected_vanilla_entry(&reg_root, safe_name)
+        {
+            return Err("Élément système ou officiel protégé : suppression refusée.".to_string());
+        }
+        if reg_kind == "gtav" && !is_gtav_mod_item(safe_name) {
+            return Err("Fichier officiel GTA V protégé : suppression refusée.".to_string());
+        }
+    }
+
     if p.is_dir() {
         fs::remove_dir_all(p).map_err(|e| {
             format!(
@@ -1058,18 +1316,21 @@ pub fn delete_single_mod(mod_path: &str) -> Result<(), String> {
     }
 }
 
-pub fn delete_all_mods(root_path: &str, backup_path: &str, kind: &str) -> Result<String, String> {
-    let root = Path::new(root_path);
-    let backup = Path::new(backup_path);
+pub fn delete_all_mods(root_path: &str, backup_path: &str, _kind: &str) -> Result<String, String> {
+    let (root, backup, reg_kind) = resolve_registered_profile(root_path, Some(backup_path))?;
     let mut removed = 0usize;
 
-    if let Ok(entries) = fs::read_dir(root) {
+    if let Ok(entries) = fs::read_dir(&root) {
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
-            if fname.starts_with("_MonHub_") || fname == "_disabled" || fname.starts_with('.') {
+            if fname.starts_with("_MonHub_")
+                || fname == "_disabled"
+                || fname.starts_with('.')
+                || is_protected_vanilla_entry(&root, &fname)
+            {
                 continue;
             }
-            let should_remove = if kind == "gtav" {
+            let should_remove = if reg_kind == "gtav" {
                 is_gtav_mod_item(&fname)
             } else {
                 true
@@ -1078,6 +1339,9 @@ pub fn delete_all_mods(root_path: &str, backup_path: &str, kind: &str) -> Result
                 continue;
             }
             let p = entry.path();
+            if is_symlink_or_junction(&p) {
+                continue;
+            }
             let res = if p.is_dir() {
                 fs::remove_dir_all(&p)
             } else {
@@ -1089,13 +1353,16 @@ pub fn delete_all_mods(root_path: &str, backup_path: &str, kind: &str) -> Result
         }
     }
 
-    if let Ok(entries) = fs::read_dir(backup) {
+    if let Ok(entries) = fs::read_dir(&backup) {
         for entry in entries.flatten() {
             let fname = entry.file_name().to_string_lossy().to_string();
             if fname.starts_with('.') {
                 continue;
             }
             let p = entry.path();
+            if is_symlink_or_junction(&p) {
+                continue;
+            }
             let res = if p.is_dir() {
                 fs::remove_dir_all(&p)
             } else {

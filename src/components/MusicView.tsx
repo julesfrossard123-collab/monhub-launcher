@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
+  Dices,
   Disc3,
   Heart,
   Link2,
@@ -9,7 +10,9 @@ import {
   Loader2,
   LogOut,
   Plus,
+  Radio,
   RefreshCw,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
@@ -32,6 +35,8 @@ interface MusicViewProps {
   appStatus: MusicAppStatus;
   nowPlaying: MusicNowPlaying | null;
   smartShuffleActive: boolean;
+  currentTrackLiked: boolean;
+  togglingLike: boolean;
   searchQuery: string;
   onSelectService: (service: "spotify" | "deezer") => Promise<void>;
   onAddPlaylist: (url: string, customTitle?: string) => Promise<void>;
@@ -43,8 +48,10 @@ interface MusicViewProps {
   onCycleRepeat: (next: "off" | "context" | "track") => void;
   onSetVolume: (percent: number) => void;
   onSeekMusic: (positionSecs: number) => void;
+  onToggleLikeTrack: () => Promise<boolean | null>;
   onLaunchApp: (service: "spotify" | "deezer", uri?: string) => void;
   onRefreshStatus: () => void;
+  onRefreshConfig?: () => void;
   onNotify: (msg: string, isError?: boolean) => void;
 }
 
@@ -140,6 +147,8 @@ export function MusicView({
   appStatus,
   nowPlaying,
   smartShuffleActive,
+  currentTrackLiked,
+  togglingLike,
   searchQuery,
   onAddPlaylist,
   onRemovePlaylist,
@@ -148,8 +157,10 @@ export function MusicView({
   onCycleRepeat,
   onSetVolume,
   onSeekMusic,
+  onToggleLikeTrack,
   onLaunchApp,
   onRefreshStatus,
+  onRefreshConfig,
   onNotify,
 }: MusicViewProps) {
   // Spotify OAuth & Library state
@@ -180,6 +191,11 @@ export function MusicView({
   const [vinylTransitionPhase, setVinylTransitionPhase] = useState<"idle" | "ejecting" | "dropping">("idle");
   const [droppingVinylCover, setDroppingVinylCover] = useState<string | null>(null);
   const [activeCollectionId, setActiveCollectionId] = useState<string | null>(null);
+  const [discoveryLoadingMode, setDiscoveryLoadingMode] = useState<"taste" | "surprise" | null>(null);
+  const [activeDiscoveryThemes, setActiveDiscoveryThemes] = useState<{
+    mode: "taste" | "surprise";
+    themes: string[];
+  } | null>(null);
   const ritualTimersRef = useRef<number[]>([]);
 
   const clearRitualTimers = useCallback(() => {
@@ -193,17 +209,21 @@ export function MusicView({
     (coverUrl?: string | null, collectionId?: string | null) => {
       clearRitualTimers();
       if (collectionId) setActiveCollectionId(collectionId);
-      setDroppingVinylCover(coverUrl || null);
 
       const startDrop = () => {
+        setDroppingVinylCover(coverUrl || null);
         setVinylTransitionPhase("dropping");
         const tDone = window.setTimeout(() => {
           setVinylTransitionPhase("idle");
         }, 880);
-        ritualTimersRef.current.push(tDone);
+        // Keep pending cover as fallback until Spotify poll confirms the new track (max 3.8s)
+        const tClearCover = window.setTimeout(() => {
+          setDroppingVinylCover(null);
+        }, 3800);
+        ritualTimersRef.current.push(tDone, tClearCover);
       };
 
-      if (nowPlaying) {
+      if (nowPlaying || vinylTransitionPhase === "dropping") {
         setVinylTransitionPhase("ejecting");
         const tDrop = window.setTimeout(startDrop, 320);
         ritualTimersRef.current.push(tDrop);
@@ -211,8 +231,26 @@ export function MusicView({
         startDrop();
       }
     },
-    [clearRitualTimers, nowPlaying]
+    [clearRitualTimers, nowPlaying, vinylTransitionPhase]
   );
+
+  // Release pending drop cover smoothly the instant Spotify/SMTC switches to a new track
+  const prevTrackIdentityRef = useRef<string>(
+    nowPlaying ? `${nowPlaying.trackUri || ""}|${nowPlaying.title}|${nowPlaying.artist}` : ""
+  );
+  useEffect(() => {
+    const identity = nowPlaying
+      ? `${nowPlaying.trackUri || ""}|${nowPlaying.title}|${nowPlaying.artist}`
+      : "";
+    if (identity && identity !== prevTrackIdentityRef.current) {
+      prevTrackIdentityRef.current = identity;
+      if (vinylTransitionPhase === "idle") {
+        setDroppingVinylCover(null);
+      }
+    } else if (!identity) {
+      prevTrackIdentityRef.current = "";
+    }
+  }, [nowPlaying?.trackUri, nowPlaying?.title, nowPlaying?.artist, vinylTransitionPhase]);
 
   // Smooth local timeline interpolation (250ms tick between backend polls)
   const [displayPosSecs, setDisplayPosSecs] = useState(nowPlaying?.positionSecs || 0);
@@ -283,6 +321,7 @@ export function MusicView({
       setAuth(status);
       if (status.connected) {
         setConnectOpen(false);
+        onRefreshConfig?.();
         onNotify(`Spotify connecté (${status.displayName || "compte lié"}) !`);
         loadSpotifyLibrary();
       } else {
@@ -313,6 +352,7 @@ export function MusicView({
       setLibrary(null);
       setSelectedVinyl(null);
       setTracks([]);
+      onRefreshConfig?.();
       onNotify("Compte Spotify déconnecté.");
     } catch (err) {
       onNotify(String(err), true);
@@ -448,6 +488,39 @@ export function MusicView({
     },
     [auth.connected]
   );
+
+  const handleStartDiscoveryRadio = async (mode: "taste" | "surprise") => {
+    if (discoveryLoadingMode) return;
+    if (!auth.connected) {
+      setConnectOpen(true);
+      onNotify("Connecte ton compte Spotify pour lancer la Radio Aléatoire Découverte !");
+      return;
+    }
+    setDiscoveryLoadingMode(mode);
+    try {
+      const res = await api.spotifyPlayDiscoveryRadio(mode);
+      triggerVinylDropRitual(res.firstCoverUrl || null, `spotify:discovery:${mode}`);
+      setActiveDiscoveryThemes({ mode: res.mode, themes: res.themes });
+      onNotify(res.message);
+      window.setTimeout(onRefreshStatus, 650);
+      window.setTimeout(onRefreshStatus, 1600);
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setDiscoveryLoadingMode(null);
+    }
+  };
+
+  const handleToggleLikeWithLibrarySync = async () => {
+    const result = await onToggleLikeTrack();
+    if (result === true) {
+      setLibrary((prev) => (prev ? { ...prev, likedCount: prev.likedCount + 1 } : prev));
+    } else if (result === false) {
+      setLibrary((prev) =>
+        prev ? { ...prev, likedCount: Math.max(0, prev.likedCount - 1) } : prev
+      );
+    }
+  };
 
   const handlePlayCollection = async (item: MusicCollectionItem) => {
     const coverHint =
@@ -667,6 +740,68 @@ export function MusicView({
       </div>
 
       {/* ==================================================================== */}
+      {/* ZERO-SETUP INSTANT RANDOM DISCOVERY RADIO BAR                        */}
+      {/* ==================================================================== */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-gradient-to-r from-[#111626]/90 via-[#151324]/90 to-[#111626]/90 px-4 py-2.5 shadow-lg backdrop-blur-md">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/30 bg-amber-400/12 text-amber-300 shadow-inner">
+            <Radio
+              className={`h-4 w-4 ${discoveryLoadingMode ? "animate-pulse" : ""}`}
+            />
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-black uppercase tracking-[0.14em] text-white">
+                Radio Aléatoire & Découverte
+              </p>
+              {activeDiscoveryThemes && activeDiscoveryThemes.themes.length > 0 && (
+                <span className="hidden truncate rounded-md border border-white/10 bg-black/40 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 sm:inline-block">
+                  Mix : {activeDiscoveryThemes.themes.join(" • ")}
+                </span>
+              )}
+            </div>
+            <p className="truncate text-[11px] text-slate-400">
+              Lance 40 titres au hasard sans choisir d&apos;album — dans tes styles ou en exploration libre
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-gamepad-focusable="true"
+            disabled={discoveryLoadingMode !== null}
+            onClick={() => handleStartDiscoveryRadio("taste")}
+            title="Analyse tes artistes et titres likés pour lancer 40 découvertes inédites dans tes styles préférés"
+            className="flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#1DB954] to-emerald-500 px-3.5 py-2 text-xs font-black text-slate-950 shadow-lg shadow-[#1DB954]/25 transition hover:brightness-110 active:scale-95 disabled:opacity-60"
+          >
+            {discoveryLoadingMode === "taste" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5" />
+            )}
+            <span>Dans mes goûts</span>
+          </button>
+
+          <button
+            type="button"
+            data-gamepad-focusable="true"
+            disabled={discoveryLoadingMode !== null}
+            onClick={() => handleStartDiscoveryRadio("surprise")}
+            title="Tire 3 styles musicaux au hasard (Synthwave, Jazz Funk, City Pop, Afrobeats…) et lance 40 titres inédits"
+            className="flex items-center gap-1.5 rounded-xl border border-fuchsia-400/40 bg-gradient-to-r from-fuchsia-600/25 via-purple-600/25 to-amber-500/25 px-3.5 py-2 text-xs font-black text-fuchsia-100 shadow-lg shadow-fuchsia-600/15 transition hover:border-fuchsia-300/65 hover:brightness-125 active:scale-95 disabled:opacity-60"
+          >
+            {discoveryLoadingMode === "surprise" ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Dices className="h-3.5 w-3.5" />
+            )}
+            <span>Nouveaux styles</span>
+          </button>
+        </div>
+      </div>
+
+      {/* ==================================================================== */}
       {/* CENTERPIECE: MASSIVE 3D STUDIO REFERENCE MK-IV TURNTABLE             */}
       {/* ==================================================================== */}
       <VinylTurntable
@@ -675,6 +810,8 @@ export function MusicView({
         spotifyRunning={appStatus.spotifyRunning}
         deezerRunning={appStatus.deezerRunning}
         smartShuffleActive={smartShuffleActive}
+        currentTrackLiked={currentTrackLiked}
+        togglingLike={togglingLike}
         droppingVinylCover={droppingVinylCover}
         vinylTransitionPhase={vinylTransitionPhase}
         onMediaCommand={onMediaCommand}
@@ -682,6 +819,7 @@ export function MusicView({
         onCycleRepeat={onCycleRepeat}
         onSetVolume={onSetVolume}
         onSeek={handleSeek}
+        onToggleLike={handleToggleLikeWithLibrarySync}
         onLaunchApp={(svc) => onLaunchApp(svc)}
       />
 
@@ -826,7 +964,9 @@ export function MusicView({
                   onMouseMove={handleSleeveMouseMove}
                   onMouseLeave={handleSleeveMouseLeave}
                   onClick={() => openVinylSleeve(item)}
-                  className="vinyl-sleeve-card group relative cursor-pointer pr-5"
+                  className={`vinyl-sleeve-card group relative cursor-pointer pr-5 hover:z-30 focus-within:z-30 ${
+                    onDeck ? "z-10" : "z-0"
+                  }`}
                 >
                   <div className="vinyl-sleeve-inner relative aspect-square w-full">
                     {/* Peeking Black 12" Vinyl Disc (hidden when this exact record is spinning on deck!) */}
@@ -856,9 +996,9 @@ export function MusicView({
                       </div>
                     )}
 
-                    {/* 3D Cardboard LP Sleeve */}
+                    {/* 3D Cardboard LP Sleeve (lifted cleanly ahead of peeking disc in Z!) */}
                     <div
-                      className={`relative z-10 flex h-full w-full flex-col overflow-hidden rounded-md border shadow-[0_18px_36px_rgba(0,0,0,0.88),inset_3px_0_0_rgba(255,255,255,0.22),inset_4px_0_6px_rgba(0,0,0,0.55)] transition ${
+                      className={`vinyl-sleeve-cover relative z-10 flex h-full w-full flex-col overflow-hidden rounded-md border shadow-[0_18px_36px_rgba(0,0,0,0.88),inset_3px_0_0_rgba(255,255,255,0.22),inset_4px_0_6px_rgba(0,0,0,0.55)] transition ${
                         onDeck
                           ? "border-[#1DB954] ring-2 ring-[#1DB954]/55"
                           : "border-white/15 group-hover:border-white/40"

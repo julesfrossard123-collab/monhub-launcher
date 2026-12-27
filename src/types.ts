@@ -64,6 +64,7 @@ export type MediaCategory = "movie" | "capture" | "other";
 
 export interface MovieEntry {
   id: string;
+  mediaId?: string;
   title: string;
   fileName: string;
   filePath: string;
@@ -75,6 +76,28 @@ export interface MovieEntry {
   extension: string;
   sizeBytes: number;
   modifiedTs: number;
+}
+
+export interface VideoWatchProgress {
+  positionSecs: number;
+  durationSecs: number;
+  updatedAt: number;
+}
+
+export interface RemotePairingInfo {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  pcName: string;
+  authToken: string;
+  minimizeToTray: boolean;
+  autoStartWindows: boolean;
+  lanUrl?: string | null;
+  tailscaleUrl?: string | null;
+  tailscaleConnected: boolean;
+  ffmpegAvailable: boolean;
+  hwEncoder: string;
+  qrPayload: string;
 }
 
 export interface DetectedBrowser {
@@ -89,6 +112,51 @@ export interface DriveInfo {
   freeGb: number;
   totalGb: number;
   usedPercent: number;
+}
+
+export type ShelfMaterial =
+  | "walnut"
+  | "oak"
+  | "ebony"
+  | "carbon"
+  | "glass"
+  | "steel"
+  | "marble"
+  | "neon";
+
+export type ShelfLedMode = "accent" | "white" | "warm" | "rainbow" | "custom" | "off";
+export type AmbientBgEffect = "none" | "aurora" | "grid" | "particles" | "mesh";
+export type BoxSizePreset = "compact" | "normal" | "large";
+export type UiRadiusPreset = "sharp" | "balanced" | "round";
+export type UiFontPreset = "modern" | "gaming" | "mono" | "clean";
+
+export interface SavedAppearancePreset {
+  id: string;
+  name: string;
+  appearance: Partial<AppearanceConfig>;
+}
+
+export interface AppearanceConfig {
+  accentHex: string;
+  secondaryHex: string;
+  chameleonMode: boolean;
+  bgEffect: AmbientBgEffect;
+  bgEffectIntensity: number;
+  bgMediaPath?: string | null;
+  bgBlur: number;
+  bgDim: number;
+  shelfMaterial: ShelfMaterial;
+  shelfLedMode: ShelfLedMode;
+  shelfLedHex: string;
+  shelfLedIntensity: number;
+  boxSize: BoxSizePreset;
+  shelfGlassOpacity: number;
+  uiRadius: UiRadiusPreset;
+  uiFont: UiFontPreset;
+  startupTab: ActiveTab;
+  hiddenTabs: ActiveTab[];
+  tabOrder: ActiveTab[];
+  customPresets: SavedAppearancePreset[];
 }
 
 export interface AppConfig {
@@ -113,6 +181,7 @@ export interface AppConfig {
   steamId?: string | null;
   musicService?: "spotify" | "deezer";
   savedMusicPlaylists?: SavedMusicPlaylist[];
+  appearance?: AppearanceConfig | null;
 }
 
 export interface DetectedTools {
@@ -251,6 +320,7 @@ export interface MusicNowPlaying {
   deviceName?: string | null;
   trackUri?: string | null;
   shuffleState?: boolean;
+  smartShuffleState?: boolean | null;
   repeatState?: "off" | "context" | "track";
   volumePercent?: number | null;
 }
@@ -279,6 +349,14 @@ export interface SpotifyLibraryData {
   likedCount: number;
   playlists: MusicCollectionItem[];
   albums: MusicCollectionItem[];
+}
+
+export interface SpotifyDiscoveryResult {
+  message: string;
+  mode: "taste" | "surprise";
+  themes: string[];
+  trackCount: number;
+  firstCoverUrl?: string | null;
 }
 
 export interface MusicCollectionTrack {

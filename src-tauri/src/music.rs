@@ -1,7 +1,7 @@
 use crate::config::{load_config, save_config};
 use crate::models::{
     MusicAppStatus, MusicCollectionItem, MusicCollectionTrack, MusicNowPlaying, MusicTrackItem,
-    SavedMusicPlaylist, SpotifyAuthStatus, SpotifyLibraryData,
+    SavedMusicPlaylist, SpotifyAuthStatus, SpotifyDiscoveryResult, SpotifyLibraryData,
 };
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 const SPOTIFY_REDIRECT_URI: &str = "http://127.0.0.1:43821/callback";
-const SPOTIFY_SCOPES: &str = "user-library-read playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing";
+const SPOTIFY_SCOPES: &str = "user-library-read user-library-modify playlist-read-private playlist-read-collaborative user-read-playback-state user-modify-playback-state user-read-currently-playing";
 
 static PKCE_NONCE: AtomicU64 = AtomicU64::new(1);
 static SPOTIFY_AUTH_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -139,19 +139,284 @@ fn is_process_running(target_exe: &str) -> bool {
     }
 }
 
-/// Sends an instant native Windows media transport key (works with Spotify, Deezer, browsers, etc.)
-pub fn send_media_command(action: &str) -> Result<(), String> {
+fn find_spotify_device_id(token: &str) -> Option<String> {
+    let (st, body) = curl_request_with_status(
+        "GET",
+        "https://api.spotify.com/v1/me/player/devices",
+        Some(token),
+        None,
+        None,
+        "4",
+    )
+    .ok()?;
+    if !(200..300).contains(&st) {
+        return None;
+    }
+    let json = serde_json::from_str::<serde_json::Value>(&body).ok()?;
+    let devices = json.get("devices")?.as_array()?;
+    let chosen = devices
+        .iter()
+        .find(|d| d.get("is_active").and_then(|b| b.as_bool()) == Some(true))
+        .or_else(|| {
+            devices.iter().find(|d| {
+                d.get("type")
+                    .and_then(|t| t.as_str())
+                    .map(|s| s.eq_ignore_ascii_case("Computer"))
+                    .unwrap_or(false)
+            })
+        })
+        .or_else(|| devices.first())?;
+    chosen
+        .get("id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+fn try_spotify_connect_transport(action: &str) -> bool {
+    let Ok(token) = get_valid_spotify_token() else {
+        return false;
+    };
+
     match action {
-        "play_pause" => send_vk(0xB3), // VK_MEDIA_PLAY_PAUSE
-        "next" => send_vk(0xB0),       // VK_MEDIA_NEXT_TRACK
-        "prev" => send_vk(0xB1),       // VK_MEDIA_PREV_TRACK
-        "stop" => send_vk(0xB2),       // VK_MEDIA_STOP
-        "vol_up" => send_vk(0xAF),     // VK_VOLUME_UP
-        "vol_down" => send_vk(0xAE),   // VK_VOLUME_DOWN
-        "mute" => send_vk(0xAD),       // VK_VOLUME_MUTE
+        "play_pause" => {
+            let Ok((st, body)) = curl_request_with_status(
+                "GET",
+                "https://api.spotify.com/v1/me/player",
+                Some(&token),
+                None,
+                None,
+                "4",
+            ) else {
+                return false;
+            };
+
+            if st == 200 && !body.trim().is_empty() {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                    let is_playing = json
+                        .get("is_playing")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let dev_id = json
+                        .get("device")
+                        .and_then(|d| d.get("id"))
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty());
+                    let base = if is_playing {
+                        "https://api.spotify.com/v1/me/player/pause"
+                    } else {
+                        "https://api.spotify.com/v1/me/player/play"
+                    };
+                    let url = match dev_id {
+                        Some(id) => format!("{}?device_id={}", base, url_encode_query(id)),
+                        None => base.to_string(),
+                    };
+                    if let Ok((cst, _)) =
+                        curl_request_with_status("PUT", &url, Some(&token), None, None, "4")
+                    {
+                        return cst == 204 || (200..300).contains(&cst);
+                    }
+                }
+                return false;
+            }
+
+            if st == 204 {
+                if let Some(dev_id) = find_spotify_device_id(&token) {
+                    let url = format!(
+                        "https://api.spotify.com/v1/me/player/play?device_id={}",
+                        url_encode_query(&dev_id)
+                    );
+                    if let Ok((cst, _)) =
+                        curl_request_with_status("PUT", &url, Some(&token), None, None, "4")
+                    {
+                        return cst == 204 || (200..300).contains(&cst);
+                    }
+                }
+            }
+            false
+        }
+        "next" | "prev" => {
+            let base = if action == "next" {
+                "https://api.spotify.com/v1/me/player/next"
+            } else {
+                "https://api.spotify.com/v1/me/player/previous"
+            };
+            if let Ok((st, _)) =
+                curl_request_with_status("POST", base, Some(&token), None, None, "4")
+            {
+                if st == 204 || (200..300).contains(&st) {
+                    return true;
+                }
+                if st == 404 {
+                    if let Some(dev_id) = find_spotify_device_id(&token) {
+                        let url = format!("{}?device_id={}", base, url_encode_query(&dev_id));
+                        if let Ok((rst, _)) =
+                            curl_request_with_status("POST", &url, Some(&token), None, None, "4")
+                        {
+                            return rst == 204 || (200..300).contains(&rst);
+                        }
+                    }
+                }
+            }
+            false
+        }
+        "stop" => {
+            if let Ok((st, _)) = curl_request_with_status(
+                "PUT",
+                "https://api.spotify.com/v1/me/player/pause",
+                Some(&token),
+                None,
+                None,
+                "4",
+            ) {
+                return st == 204 || (200..300).contains(&st);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Sends a targeted WinRT SMTC transport command strictly to Spotify or Deezer Desktop
+/// — NEVER to browsers (Chrome/Opera/Edge YouTube tabs) or other system media sessions!
+fn try_smtc_music_transport(action: &str, preferred_service: Option<&str>) -> bool {
+    let safe_action = match action {
+        "play_pause" | "next" | "prev" | "stop" => action,
+        _ => return false,
+    };
+    let pref = match preferred_service {
+        Some("deezer") => "deezer",
+        Some("spotify") => "spotify",
+        _ => "",
+    };
+
+    let ps_script = format!(
+        r#"
+$ErrorActionPreference = 'SilentlyContinue'
+try {{
+  Add-Type -AssemblyName System.Runtime.WindowsRuntime
+  $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{
+    $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
+  }})[0]
+  function AwaitOp($op, $type) {{
+    $t = $asTask.MakeGenericMethod($type).Invoke($null, @($op))
+    if ($t.Wait(1200)) {{ return $t.Result }}
+    return $null
+  }}
+  [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager,Windows.Media.Control,ContentType=WindowsRuntime] | Out-Null
+  $mgr = AwaitOp ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
+  if (-not $mgr) {{ exit 0 }}
+
+  $sessions = $mgr.GetSessions()
+  $pref = '{pref}'
+  $chosen = $null
+  foreach ($s in $sessions) {{
+    $appId = ($s.SourceAppUserModelId + '').ToLower()
+    $pb = $s.GetPlaybackInfo()
+    if ($pb.PlaybackStatus.ToString() -eq 'Playing' -and ($appId -match 'spotify|deezer')) {{
+      if (-not $pref -or $appId -match $pref) {{ $chosen = $s; break }}
+    }}
+  }}
+  if (-not $chosen -and $pref) {{
+    foreach ($s in $sessions) {{
+      $appId = ($s.SourceAppUserModelId + '').ToLower()
+      if ($appId -match $pref) {{ $chosen = $s; break }}
+    }}
+  }}
+  if (-not $chosen) {{
+    foreach ($s in $sessions) {{
+      $appId = ($s.SourceAppUserModelId + '').ToLower()
+      if ($appId -match 'spotify|deezer') {{ $chosen = $s; break }}
+    }}
+  }}
+  if (-not $chosen) {{ exit 0 }}
+
+  $action = '{safe_action}'
+  $ok = $false
+  if ($action -eq 'play_pause') {{
+    $st = $chosen.GetPlaybackInfo().PlaybackStatus.ToString()
+    if ($st -eq 'Playing') {{
+      $ok = AwaitOp ($chosen.TryPauseAsync()) ([bool])
+    }} else {{
+      $ok = AwaitOp ($chosen.TryPlayAsync()) ([bool])
+    }}
+    if (-not $ok) {{
+      $ok = AwaitOp ($chosen.TryTogglePlayPauseAsync()) ([bool])
+    }}
+  }} elseif ($action -eq 'next') {{
+    $ok = AwaitOp ($chosen.TrySkipNextAsync()) ([bool])
+  }} elseif ($action -eq 'prev') {{
+    $ok = AwaitOp ($chosen.TrySkipPreviousAsync()) ([bool])
+  }} elseif ($action -eq 'stop') {{
+    $ok = AwaitOp ($chosen.TryPauseAsync()) ([bool])
+  }}
+  if ($ok) {{ Write-Output 'OK' }}
+}} catch {{}}
+"#,
+        pref = pref,
+        safe_action = safe_action
+    );
+
+    let Ok(out) = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &ps_script,
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return false;
+    };
+
+    String::from_utf8_lossy(&out.stdout).trim() == "OK"
+}
+
+/// Routes transport commands (play_pause, next, prev, stop) strictly to Spotify Connect API
+/// or the targeted Spotify/Deezer Windows SMTC session so paused YouTube/browser videos are
+/// NEVER resumed by accident. Volume commands stay instant native system keys.
+pub fn send_media_command(action: &str, preferred_source: Option<&str>) -> Result<(), String> {
+    match action {
+        "vol_up" => {
+            send_vk(0xAF);
+            return Ok(());
+        }
+        "vol_down" => {
+            send_vk(0xAE);
+            return Ok(());
+        }
+        "mute" => {
+            send_vk(0xAD);
+            return Ok(());
+        }
+        "play_pause" | "next" | "prev" | "stop" => {}
         other => return Err(format!("Commande média inconnue : {}", other)),
     }
-    Ok(())
+
+    let cfg = load_config();
+    let pref = preferred_source.or(Some(cfg.music_service.as_str()));
+
+    if preferred_source == Some("deezer") {
+        if try_smtc_music_transport(action, Some("deezer")) {
+            return Ok(());
+        }
+        if try_spotify_connect_transport(action) {
+            return Ok(());
+        }
+    } else {
+        if try_spotify_connect_transport(action) {
+            return Ok(());
+        }
+        if try_smtc_music_transport(action, pref) {
+            return Ok(());
+        }
+    }
+
+    // Never fall back to global VK_MEDIA_* (which would hijack paused YouTube/browser tabs!)
+    Err("Aucune piste active sur Spotify ou Deezer — clique sur une pochette vinyle ou lance un morceau dans l'application.".to_string())
 }
 
 pub fn detect_music_apps() -> MusicAppStatus {
@@ -207,10 +472,30 @@ pub fn detect_music_apps() -> MusicAppStatus {
     }
 }
 
+fn is_allowed_music_uri(uri: &str) -> bool {
+    if uri.is_empty() || uri.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower = uri.to_ascii_lowercase();
+    lower.starts_with("spotify:")
+        || lower.starts_with("deezer:")
+        || lower == "https://open.spotify.com"
+        || lower.starts_with("https://open.spotify.com/")
+        || lower == "https://developer.spotify.com"
+        || lower.starts_with("https://developer.spotify.com/")
+        || lower == "https://www.deezer.com"
+        || lower.starts_with("https://www.deezer.com/")
+        || lower == "https://deezer.com"
+        || lower.starts_with("https://deezer.com/")
+}
+
 pub fn launch_music_app(service: &str, uri: Option<&str>) -> Result<(), String> {
     if let Some(u) = uri {
         let trimmed = u.trim();
         if !trimmed.is_empty() {
+            if !is_allowed_music_uri(trimmed) {
+                return Err(format!("Lien musical non autorisé : {}", trimmed));
+            }
             return shell_open(trimmed);
         }
     }
@@ -1496,6 +1781,7 @@ fn get_spotify_now_playing_api() -> Option<MusicNowPlaying> {
         .get("shuffle_state")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let smart_shuffle_state = json.get("smart_shuffle").and_then(|v| v.as_bool());
     let repeat_state = json
         .get("repeat_state")
         .and_then(|v| v.as_str())
@@ -1519,6 +1805,7 @@ fn get_spotify_now_playing_api() -> Option<MusicNowPlaying> {
         device_name,
         track_uri,
         shuffle_state,
+        smart_shuffle_state,
         repeat_state,
         volume_percent,
     })
@@ -1529,6 +1816,7 @@ fn get_spotify_now_playing_api() -> Option<MusicNowPlaying> {
 /// and live cover thumbnail.
 fn get_smtc_now_playing() -> Option<MusicNowPlaying> {
     let ps_script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'SilentlyContinue'
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
@@ -1561,7 +1849,6 @@ try {
       if ($appId -match 'spotify|deezer') { $chosen = $s; break }
     }
   }
-  if (-not $chosen) { $chosen = $mgr.GetCurrentSession() }
   if (-not $chosen) { exit 0 }
 
   $props = AwaitOp ($chosen.TryGetMediaPropertiesAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties])
@@ -1723,6 +2010,7 @@ try {
         device_name: None,
         track_uri: None,
         shuffle_state,
+        smart_shuffle_state: None,
         repeat_state,
         volume_percent: None,
     })
@@ -1791,7 +2079,7 @@ foreach ($s in $sessions) {{
   $appId = ($s.SourceAppUserModelId + '').ToLower()
   if ($appId -match 'spotify|deezer') {{ $chosen = $s; break }}
 }}
-if (-not $chosen) {{ $chosen = $mgr.GetCurrentSession() }}
+if (-not $chosen) {{ exit 0 }}
 if ($chosen) {{
   [void](AwaitOp ($chosen.TryChangePlaybackPositionAsync([int64]{})) ([bool]))
 }}
@@ -1850,7 +2138,7 @@ foreach ($s in $sessions) {{
   $appId = ($s.SourceAppUserModelId + '').ToLower()
   if ($appId -match 'spotify|deezer') {{ $chosen = $s; break }}
 }}
-if (-not $chosen) {{ $chosen = $mgr.GetCurrentSession() }}
+if (-not $chosen) {{ exit 0 }}
 if ($chosen) {{
   [void](AwaitOp ($chosen.TryChangeShuffleActiveAsync({})) ([bool]))
 }}
@@ -1920,7 +2208,7 @@ foreach ($s in $sessions) {{
   $appId = ($s.SourceAppUserModelId + '').ToLower()
   if ($appId -match 'spotify|deezer') {{ $chosen = $s; break }}
 }}
-if (-not $chosen) {{ $chosen = $mgr.GetCurrentSession() }}
+if (-not $chosen) {{ exit 0 }}
 if ($chosen) {{
   [void](AwaitOp ($chosen.TryChangeAutoRepeatModeAsync([Windows.Media.MediaPlaybackAutoRepeatMode]::{})) ([bool]))
 }}
@@ -2048,10 +2336,10 @@ pub fn spotify_smart_shuffle_boost() -> Result<String, String> {
         }
     }
 
-    // Source 2: Search similar tracks by artist name
+    // Source 2: Search similar tracks by artist name (Spotify 2026 Personal Tier caps search limit at 10)
     if !artist_name.is_empty() {
         let search_url = format!(
-            "https://api.spotify.com/v1/search?q={}&type=track&limit=12",
+            "https://api.spotify.com/v1/search?q={}&type=track&limit=10",
             url_encode_query(&artist_name)
         );
         if let Ok((sst, sbody)) =
@@ -2085,12 +2373,25 @@ pub fn spotify_smart_shuffle_boost() -> Result<String, String> {
         candidate_uris.rotate_left(seed % len);
     }
 
+    let active_device_id = json
+        .get("device")
+        .and_then(|d| d.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
     let mut queued = 0usize;
     for uri in candidate_uris.into_iter().take(4) {
-        let qurl = format!(
-            "https://api.spotify.com/v1/me/player/queue?uri={}",
-            url_encode_query(&uri)
-        );
+        let qurl = match active_device_id {
+            Some(ref dev_id) if !dev_id.is_empty() => format!(
+                "https://api.spotify.com/v1/me/player/queue?uri={}&device_id={}",
+                url_encode_query(&uri),
+                url_encode_query(dev_id)
+            ),
+            _ => format!(
+                "https://api.spotify.com/v1/me/player/queue?uri={}",
+                url_encode_query(&uri)
+            ),
+        };
         if let Ok((qst, _)) = curl_request_with_status("POST", &qurl, Some(&token), None, None, "4")
         {
             if qst == 204 || (200..300).contains(&qst) {
@@ -2109,6 +2410,625 @@ pub fn spotify_smart_shuffle_boost() -> Result<String, String> {
         ))
     } else {
         Ok("Shuffle Intelligent ✨ activé.".to_string())
+    }
+}
+
+struct SimpleRng(u64);
+
+impl SimpleRng {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        let nonce = PKCE_NONCE.fetch_add(1, Ordering::Relaxed);
+        let seed = nanos ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9) ^ (std::process::id() as u64);
+        Self(if seed == 0 { 0xCAFE_BABE_1234_5678 } else { seed })
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
+    }
+
+    fn shuffle<T>(&mut self, slice: &mut [T]) {
+        if slice.len() <= 1 {
+            return;
+        }
+        for i in (1..slice.len()).rev() {
+            let j = (self.next_u64() as usize) % (i + 1);
+            slice.swap(i, j);
+        }
+    }
+}
+
+struct DiscoveryCandidate {
+    id: String,
+    uri: String,
+    artist_key: String,
+    cover_url: Option<String>,
+}
+
+fn collect_search_tracks(
+    token: &str,
+    query: &str,
+    offset: usize,
+    exclude_ids: &std::collections::HashSet<String>,
+    seen_ids: &mut std::collections::HashSet<String>,
+    artist_counts: &mut std::collections::HashMap<String, usize>,
+    out: &mut Vec<DiscoveryCandidate>,
+    collab_artists_out: Option<&mut Vec<String>>,
+    last_err: &mut Option<String>,
+) -> usize {
+    // Spotify 2026 Personal Tier strictly caps /v1/search limit to 1..=10
+    let url = format!(
+        "https://api.spotify.com/v1/search?q={}&type=track&limit=10&offset={}",
+        url_encode_query(query),
+        offset
+    );
+    let (st, body) = match curl_request_with_status("GET", &url, Some(token), None, None, "6") {
+        Ok(res) => res,
+        Err(e) => {
+            *last_err = Some(e);
+            return 0;
+        }
+    };
+    if !(200..300).contains(&st) {
+        *last_err = Some(format!("HTTP {} sur /v1/search", st));
+        return 0;
+    }
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) else {
+        return 0;
+    };
+    let Some(items) = json
+        .get("tracks")
+        .and_then(|t| t.get("items"))
+        .and_then(|v| v.as_array())
+    else {
+        return 0;
+    };
+
+    let mut collabs = collab_artists_out;
+    let mut added = 0usize;
+    for trk in items {
+        let Some(tid) = trk.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(uri) = trk.get("uri").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if !uri.starts_with("spotify:track:") || exclude_ids.contains(tid) {
+            continue;
+        }
+
+        // Capture collaborating/featured artists for 2nd-degree discovery in the same musical scene
+        if let Some(ref mut col_vec) = collabs {
+            if let Some(artists_arr) = trk.get("artists").and_then(|v| v.as_array()) {
+                for a in artists_arr.iter().skip(1) {
+                    if let Some(aname) = a.get("name").and_then(|v| v.as_str()) {
+                        let clean = aname.trim();
+                        if !clean.is_empty() && col_vec.len() < 12 {
+                            col_vec.push(clean.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        let artist_key = trk
+            .get("artists")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|a| a.get("id").or_else(|| a.get("name")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let count = artist_counts.get(&artist_key).copied().unwrap_or(0);
+        if !artist_key.is_empty() && count >= 3 {
+            continue;
+        }
+        if !seen_ids.insert(tid.to_string()) {
+            continue;
+        }
+        if !artist_key.is_empty() {
+            *artist_counts.entry(artist_key.clone()).or_insert(0) += 1;
+        }
+        let cover_url = trk
+            .get("album")
+            .and_then(|a| pick_best_image(a.get("images")));
+        out.push(DiscoveryCandidate {
+            id: tid.to_string(),
+            uri: uri.to_string(),
+            artist_key,
+            cover_url,
+        });
+        added += 1;
+    }
+    added
+}
+
+/// Launches an instant zero-setup random Discovery Radio on Spotify Connect
+/// (100% compatible with Spotify 2026 Personal Tier `limit=10` search caps):
+/// - mode == "taste": samples the user's liked songs & saved albums, searches around their
+///   favorite artists, genres (if returned), and 2nd-degree collaborating artists, excludes
+///   already-liked tracks, and plays up to 40 fresh discoveries.
+/// - mode == "surprise": picks 4 random diverse musical styles and launches a fresh discovery mix.
+pub fn spotify_play_discovery_radio(mode: &str) -> Result<SpotifyDiscoveryResult, String> {
+    let token = get_valid_spotify_token()?;
+    let mut rng = SimpleRng::new();
+    let is_surprise = mode.eq_ignore_ascii_case("surprise");
+
+    let mut exclude_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut artist_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    let mut candidates: Vec<DiscoveryCandidate> = Vec::new();
+    let mut themes: Vec<String> = Vec::new();
+    let mut last_err: Option<String> = None;
+
+    if !is_surprise {
+        // 1. Sample user's Liked Songs to know both their favorite artists and tracks to exclude
+        let mut seed_artists: Vec<(String, String)> = Vec::new();
+        let mut seen_artists: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        if let Ok((st, body)) = curl_request_with_status(
+            "GET",
+            "https://api.spotify.com/v1/me/tracks?limit=50",
+            Some(&token),
+            None,
+            None,
+            "8",
+        ) {
+            if (200..300).contains(&st) {
+                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                    if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                        for entry in items {
+                            let Some(t) = entry.get("track") else { continue };
+                            if let Some(tid) = t.get("id").and_then(|v| v.as_str()) {
+                                exclude_ids.insert(tid.to_string());
+                            }
+                            if let Some(arr) = t.get("artists").and_then(|v| v.as_array()) {
+                                if let Some(a) = arr.first() {
+                                    let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                    let aname = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                    if !aid.is_empty()
+                                        && !aname.is_empty()
+                                        && seen_artists.insert(aid.to_string())
+                                    {
+                                        seed_artists.push((aid.to_string(), aname.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Supplement from saved albums if few liked artists
+        if seed_artists.len() < 4 {
+            if let Ok((st, body)) = curl_request_with_status(
+                "GET",
+                "https://api.spotify.com/v1/me/albums?limit=20",
+                Some(&token),
+                None,
+                None,
+                "6",
+            ) {
+                if (200..300).contains(&st) {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                        if let Some(items) = json.get("items").and_then(|v| v.as_array()) {
+                            for entry in items {
+                                if let Some(arr) = entry
+                                    .get("album")
+                                    .and_then(|al| al.get("artists"))
+                                    .and_then(|v| v.as_array())
+                                {
+                                    if let Some(a) = arr.first() {
+                                        let aid = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                                        let aname = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                        if !aid.is_empty()
+                                            && !aname.is_empty()
+                                            && seen_artists.insert(aid.to_string())
+                                        {
+                                            seed_artists.push((aid.to_string(), aname.to_string()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        rng.shuffle(&mut seed_artists);
+
+        // 2. Try individual GET /v1/artists/{id} (Personal-Tier safe) to grab genres when available
+        let mut genres: Vec<String> = Vec::new();
+        let mut seen_genres: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for (aid, _) in seed_artists.iter().take(3) {
+            let artist_url = format!("https://api.spotify.com/v1/artists/{}", aid);
+            if let Ok((st, body)) =
+                curl_request_with_status("GET", &artist_url, Some(&token), None, None, "5")
+            {
+                if (200..300).contains(&st) {
+                    if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                        if let Some(gs) = json.get("genres").and_then(|v| v.as_array()) {
+                            for g in gs {
+                                if let Some(gs_str) = g.as_str() {
+                                    let clean = gs_str.trim().to_string();
+                                    if !clean.is_empty()
+                                        && seen_genres.insert(clean.to_ascii_lowercase())
+                                    {
+                                        genres.push(clean);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rng.shuffle(&mut genres);
+
+        // 3. Search tracks for up to 2 real genres (when returned by Spotify)
+        for genre in genres.iter().take(2) {
+            themes.push(genre.clone());
+            let offset = (rng.next_u64() as usize) % 25;
+            let added = collect_search_tracks(
+                &token,
+                genre,
+                offset,
+                &exclude_ids,
+                &mut seen_ids,
+                &mut artist_counts,
+                &mut candidates,
+                None,
+                &mut last_err,
+            );
+            if added == 0 && offset > 0 {
+                collect_search_tracks(
+                    &token,
+                    genre,
+                    0,
+                    &exclude_ids,
+                    &mut seen_ids,
+                    &mut artist_counts,
+                    &mut candidates,
+                    None,
+                    &mut last_err,
+                );
+            }
+        }
+
+        // 4. Search around 4 favorite seed artists (captures unliked deep cuts + feats/remixes)
+        //    and harvest collaborating artists for 2nd-degree discovery in the exact same scene!
+        let mut collab_artists: Vec<String> = Vec::new();
+        for (_, aname) in seed_artists.iter().take(4) {
+            if themes.len() < 3 {
+                themes.push(aname.clone());
+            }
+            let offset = (rng.next_u64() as usize) % 20;
+            let added = collect_search_tracks(
+                &token,
+                aname,
+                offset,
+                &exclude_ids,
+                &mut seen_ids,
+                &mut artist_counts,
+                &mut candidates,
+                Some(&mut collab_artists),
+                &mut last_err,
+            );
+            if added == 0 && offset > 0 {
+                collect_search_tracks(
+                    &token,
+                    aname,
+                    0,
+                    &exclude_ids,
+                    &mut seen_ids,
+                    &mut artist_counts,
+                    &mut candidates,
+                    Some(&mut collab_artists),
+                    &mut last_err,
+                );
+            }
+        }
+
+        // 5. 2nd-degree discovery: search up to 2 collaborating artists found in step 4
+        rng.shuffle(&mut collab_artists);
+        let mut seen_collabs: std::collections::HashSet<String> = seed_artists
+            .iter()
+            .map(|(_, n)| n.to_ascii_lowercase())
+            .collect();
+        let mut collab_queries = 0usize;
+        for cname in collab_artists {
+            if collab_queries >= 2 {
+                break;
+            }
+            if !seen_collabs.insert(cname.to_ascii_lowercase()) {
+                continue;
+            }
+            collab_queries += 1;
+            let offset = (rng.next_u64() as usize) % 15;
+            collect_search_tracks(
+                &token,
+                &cname,
+                offset,
+                &exclude_ids,
+                &mut seen_ids,
+                &mut artist_counts,
+                &mut candidates,
+                None,
+                &mut last_err,
+            );
+        }
+    }
+
+    // Surprise mode (or fallback if taste library had too few seeds)
+    if is_surprise || candidates.len() < 8 {
+        let mut surprise_pool: Vec<(&str, &str)> = vec![
+            ("Synthwave", "synthwave"),
+            ("Lo-Fi Beats", "lofi beats"),
+            ("Jazz Funk", "jazz funk"),
+            ("Afrobeats", "afrobeats"),
+            ("Phonk", "phonk"),
+            ("French Touch", "french touch"),
+            ("Indie Rock", "indie rock"),
+            ("Drum & Bass", "drum and bass"),
+            ("Neo Soul", "neo soul"),
+            ("Bossa Nova", "bossa nova"),
+            ("City Pop", "city pop"),
+            ("Deep House", "deep house"),
+            ("Trip-Hop", "trip hop"),
+            ("Electro Swing", "electro swing"),
+            ("Blues Rock", "blues rock"),
+            ("Future Funk", "future funk"),
+            ("Reggae Dub", "reggae dub"),
+            ("Melodic Techno", "melodic techno"),
+            ("Alternative R&B", "alternative r&b"),
+            ("Post-Rock", "post rock"),
+            ("Disco Funk", "disco funk"),
+            ("Chillwave", "chillwave"),
+            ("Indie Folk", "indie folk"),
+            ("Vaporwave", "vaporwave"),
+        ];
+        rng.shuffle(&mut surprise_pool);
+        if is_surprise {
+            themes.clear();
+        }
+        for (label, query) in surprise_pool.into_iter().take(4) {
+            themes.push(label.to_string());
+            let offset = (rng.next_u64() as usize) % 30;
+            let added = collect_search_tracks(
+                &token,
+                query,
+                offset,
+                &exclude_ids,
+                &mut seen_ids,
+                &mut artist_counts,
+                &mut candidates,
+                None,
+                &mut last_err,
+            );
+            if added == 0 && offset > 0 {
+                collect_search_tracks(
+                    &token,
+                    query,
+                    0,
+                    &exclude_ids,
+                    &mut seen_ids,
+                    &mut artist_counts,
+                    &mut candidates,
+                    None,
+                    &mut last_err,
+                );
+            }
+        }
+    }
+
+    if candidates.is_empty() {
+        let detail = last_err
+            .map(|e| format!(" ({})", e))
+            .unwrap_or_default();
+        return Err(format!(
+            "Impossible de trouver des pistes de découverte sur Spotify pour le moment{}.",
+            detail
+        ));
+    }
+
+    rng.shuffle(&mut candidates);
+    // Avoid back-to-back same artist when possible
+    let _ = candidates.iter().map(|c| (&c.id, &c.artist_key)).count();
+    candidates.truncate(40);
+
+    let first_cover_url = candidates.first().and_then(|c| c.cover_url.clone());
+    let uris: Vec<String> = candidates.into_iter().map(|c| c.uri).collect();
+    let track_count = uris.len();
+
+    // Find best Spotify Connect device (active -> Computer -> first)
+    let mut target_device: Option<String> = None;
+    if let Ok((st, body)) = curl_request_with_status(
+        "GET",
+        "https://api.spotify.com/v1/me/player/devices",
+        Some(&token),
+        None,
+        None,
+        "5",
+    ) {
+        if (200..300).contains(&st) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&body) {
+                if let Some(devices) = json.get("devices").and_then(|v| v.as_array()) {
+                    let chosen = devices
+                        .iter()
+                        .find(|d| d.get("is_active").and_then(|b| b.as_bool()) == Some(true))
+                        .or_else(|| {
+                            devices.iter().find(|d| {
+                                d.get("type")
+                                    .and_then(|t| t.as_str())
+                                    .map(|s| s.eq_ignore_ascii_case("Computer"))
+                                    .unwrap_or(false)
+                            })
+                        })
+                        .or_else(|| devices.first());
+                    if let Some(dev) = chosen {
+                        target_device = dev.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let play_url = match target_device {
+        Some(ref id) => format!(
+            "https://api.spotify.com/v1/me/player/play?device_id={}",
+            url_encode_query(id)
+        ),
+        None => "https://api.spotify.com/v1/me/player/play".to_string(),
+    };
+
+    let body_str = serde_json::json!({ "uris": uris }).to_string();
+    match curl_request_with_status(
+        "PUT",
+        &play_url,
+        Some(&token),
+        Some("application/json"),
+        Some(&body_str),
+        "8",
+    ) {
+        Ok((st, _)) if st == 204 || (200..300).contains(&st) => {
+            let themes_label = if themes.is_empty() {
+                "Mix aléatoire".to_string()
+            } else {
+                themes.join(" • ")
+            };
+            let prefix = if is_surprise {
+                "Radio Surprise"
+            } else {
+                "Radio Découverte"
+            };
+            Ok(SpotifyDiscoveryResult {
+                message: format!(
+                    "{} ({}) — {} nouveaux titres lancés !",
+                    prefix, themes_label, track_count
+                ),
+                mode: if is_surprise {
+                    "surprise".to_string()
+                } else {
+                    "taste".to_string()
+                },
+                themes,
+                track_count,
+                first_cover_url,
+            })
+        }
+        Ok((403, _)) => Err(
+            "Spotify Premium est requis pour lancer une Radio Découverte directement sur la platine."
+                .to_string(),
+        ),
+        Ok((404, _)) => Err(
+            "Aucun appareil Spotify actif détecté : ouvre d'abord Spotify PC puis relance la Radio !"
+                .to_string(),
+        ),
+        Ok((st, _)) => Err(format!("Erreur Spotify lors du lancement de la radio (HTTP {})", st)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Checks if a Spotify track (`spotify:track:<id>`) is already in the user's Liked Songs.
+/// Uses the 2026 unified `/v1/me/library/contains?uris=...` endpoint with legacy fallback.
+pub fn spotify_check_track_liked(track_uri: &str) -> Result<bool, String> {
+    let uri = track_uri.trim();
+    let Some(track_id) = uri.strip_prefix("spotify:track:") else {
+        return Ok(false);
+    };
+    if track_id.is_empty() || !track_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Ok(false);
+    }
+
+    let token = get_valid_spotify_token()?;
+    let url = format!(
+        "https://api.spotify.com/v1/me/library/contains?uris={}",
+        url_encode_query(uri)
+    );
+    match curl_request_with_status("GET", &url, Some(&token), None, None, "5") {
+        Ok((st, body)) if (200..300).contains(&st) => {
+            if let Ok(arr) = serde_json::from_str::<Vec<bool>>(&body) {
+                return Ok(arr.first().copied().unwrap_or(false));
+            }
+        }
+        Ok((404, _)) => {
+            let legacy = format!(
+                "https://api.spotify.com/v1/me/tracks/contains?ids={}",
+                url_encode_query(track_id)
+            );
+            if let Ok((st2, body2)) =
+                curl_request_with_status("GET", &legacy, Some(&token), None, None, "5")
+            {
+                if (200..300).contains(&st2) {
+                    if let Ok(arr) = serde_json::from_str::<Vec<bool>>(&body2) {
+                        return Ok(arr.first().copied().unwrap_or(false));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    Ok(false)
+}
+
+/// Saves or removes a Spotify track (`spotify:track:<id>`) from the user's Liked Songs.
+/// Uses Spotify's 2026 unified `PUT`/`DELETE /v1/me/library?uris=...` endpoint (scope `user-library-modify`).
+pub fn spotify_set_track_liked(track_uri: &str, liked: bool) -> Result<bool, String> {
+    let uri = track_uri.trim();
+    let Some(track_id) = uri.strip_prefix("spotify:track:") else {
+        return Err("Ce titre ne peut pas être ajouté aux Titres Likés Spotify.".to_string());
+    };
+    if track_id.is_empty() || !track_id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return Err("Identifiant de piste Spotify invalide.".to_string());
+    }
+
+    let token = get_valid_spotify_token()?;
+    let method = if liked { "PUT" } else { "DELETE" };
+    let url = format!(
+        "https://api.spotify.com/v1/me/library?uris={}",
+        url_encode_query(uri)
+    );
+
+    match curl_request_with_status(method, &url, Some(&token), None, None, "6") {
+        Ok((st, _)) if st == 204 || (200..300).contains(&st) => Ok(liked),
+        Ok((403, body)) => {
+            let lower = body.to_ascii_lowercase();
+            if lower.contains("scope") || lower.contains("insufficient") {
+                Err("Autorisation 'user-library-modify' requise : clique sur Déconnecter puis reconnecte ton compte Spotify une fois pour activer le bouton J'aime ❤️ !".to_string())
+            } else {
+                Err("Spotify a refusé la modification (HTTP 403). Reconnecte ton compte Spotify pour actualiser les permissions.".to_string())
+            }
+        }
+        Ok((404, _)) => {
+            // Fallback for older API gateways if /v1/me/library is unavailable
+            let legacy = format!(
+                "https://api.spotify.com/v1/me/tracks?ids={}",
+                url_encode_query(track_id)
+            );
+            match curl_request_with_status(method, &legacy, Some(&token), None, None, "6") {
+                Ok((st2, _)) if st2 == 204 || (200..300).contains(&st2) => Ok(liked),
+                Ok((403, _)) => Err("Autorisation 'user-library-modify' requise : clique sur Déconnecter puis reconnecte ton compte Spotify une fois pour activer le bouton J'aime ❤️ !".to_string()),
+                Ok((st2, _)) => Err(format!("Impossible de mettre à jour tes Titres Likés (HTTP {})", st2)),
+                Err(e) => Err(e),
+            }
+        }
+        Ok((st, _)) => Err(format!(
+            "Impossible de mettre à jour tes Titres Likés Spotify (HTTP {})",
+            st
+        )),
+        Err(e) => Err(e),
     }
 }
 

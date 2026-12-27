@@ -15,10 +15,12 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../api";
-import type { MediaProbeResult, MovieEntry } from "../types";
+import type { MediaProbeResult, MovieEntry, VideoWatchProgress } from "../types";
 
 interface VideoPlayerModalProps {
   movie: MovieEntry;
+  initialProgress?: VideoWatchProgress | null;
+  onProgressSaved?: (mediaId: string, progress: VideoWatchProgress | null) => void;
   onClose: () => void;
   onOpenVlc: (movie: MovieEntry) => void;
 }
@@ -35,10 +37,20 @@ function formatTime(secs: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModalProps) {
+export function VideoPlayerModal({
+  movie,
+  initialProgress,
+  onProgressSaved,
+  onClose,
+  onOpenVlc,
+}: VideoPlayerModalProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideTimerRef = useRef<number | null>(null);
+  const initialDirectSeekAppliedRef = useRef(false);
+  const lastSavedPosRef = useRef<number>(0);
+  const latestPosRef = useRef<{ pos: number; dur: number }>({ pos: 0, dur: 0 });
+  const [resumeBanner, setResumeBanner] = useState<string | null>(null);
 
   const [port, setPort] = useState<number | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -83,7 +95,27 @@ export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModal
         setUseRemux(probeRes.needsRemux && probeRes.ffmpegAvailable);
         setSelectedAudio(0);
         setSelectedSub(null);
-        setStreamStartOffset(0);
+        initialDirectSeekAppliedRef.current = false;
+
+        const dur = probeRes.durationSecs || initialProgress?.durationSecs || 0;
+        const canResume =
+          (movie.category === "movie" || dur >= 300) &&
+          initialProgress &&
+          initialProgress.positionSecs >= 15 &&
+          (dur <= 0 || initialProgress.positionSecs < dur * 0.95);
+
+        if (canResume && initialProgress) {
+          const resumeSec = initialProgress.positionSecs;
+          setResumeBanner(`Reprise à ${formatTime(resumeSec)}`);
+          window.setTimeout(() => setResumeBanner(null), 3600);
+          if (probeRes.needsRemux && probeRes.ffmpegAvailable) {
+            setStreamStartOffset(resumeSec);
+          } else {
+            setStreamStartOffset(0);
+          }
+        } else {
+          setStreamStartOffset(0);
+        }
       } catch (err) {
         if (!cancelled) {
           setError(`Impossible de préparer la lecture : ${String(err)}`);
@@ -116,6 +148,39 @@ export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModal
   }, [port, token, selectedSub]);
 
   const currentTime = useRemux ? streamStartOffset + rawCurrentTime : rawCurrentTime;
+
+  // Keep latest position ref fresh for throttled & unmount saves
+  useEffect(() => {
+    latestPosRef.current = { pos: currentTime, dur: duration };
+  }, [currentTime, duration]);
+
+  const persistProgress = useCallback(
+    (pos: number, dur: number, force = false) => {
+      const mediaId = movie.mediaId;
+      if (!mediaId || dur <= 0) return;
+      if (movie.category !== "movie" && dur < 300) return;
+      if (!force && Math.abs(pos - lastSavedPosRef.current) < 8) return;
+      lastSavedPosRef.current = pos;
+      api
+        .saveVideoProgress(mediaId, movie.category, pos, dur)
+        .then((saved) => onProgressSaved?.(mediaId, saved))
+        .catch(() => {});
+    },
+    [movie.mediaId, movie.category, onProgressSaved]
+  );
+
+  // Save synced movie progress every 10s while playing + on close/unmount
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const { pos, dur } = latestPosRef.current;
+      if (pos >= 15 && dur > 0) persistProgress(pos, dur);
+    }, 10000);
+    return () => {
+      window.clearInterval(id);
+      const { pos, dur } = latestPosRef.current;
+      if (pos > 0 && dur > 0) persistProgress(pos, dur, true);
+    };
+  }, [persistProgress]);
 
   const pokeControls = useCallback(() => {
     setShowControls(true);
@@ -220,7 +285,7 @@ export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModal
       videoRef.current.volume = volume;
       videoRef.current.muted = muted;
     }
-  }, [volume, muted]);
+  }, [volume, muted, videoSrc, loading]);
 
   const textSubtitles = useMemo(
     () => (probe?.subtitleTracks || []).filter((s) => s.isText),
@@ -282,6 +347,12 @@ export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModal
         onDoubleClick={toggleFullscreen}
         className="relative flex flex-1 items-center justify-center overflow-hidden bg-black"
       >
+        {resumeBanner && (
+          <div className="pointer-events-none absolute top-20 z-30 rounded-full border border-indigo-400/40 bg-black/80 px-4 py-1.5 text-xs font-bold text-indigo-200 shadow-2xl backdrop-blur-md">
+            {resumeBanner}
+          </div>
+        )}
+
         {loading && (
           <div className="flex flex-col items-center gap-3 text-slate-300">
             <Loader2 className="h-8 w-8 animate-spin text-indigo-400" />
@@ -313,12 +384,30 @@ export function VideoPlayerModal({ movie, onClose, onOpenVlc }: VideoPlayerModal
             playsInline
             crossOrigin="anonymous"
             onPlay={() => setIsPlaying(true)}
-            onPause={() => setIsPlaying(false)}
+            onPause={() => {
+              setIsPlaying(false);
+              const { pos, dur } = latestPosRef.current;
+              if (pos > 0 && dur > 0) persistProgress(pos, dur, true);
+            }}
             onTimeUpdate={(e) => setRawCurrentTime(e.currentTarget.currentTime)}
             onLoadedMetadata={(e) => {
+              e.currentTarget.volume = volume;
+              e.currentTarget.muted = muted;
               const d = e.currentTarget.duration;
+              const effectiveDur = Number.isFinite(d) && d > 0 ? d : duration;
               if (Number.isFinite(d) && d > 0 && duration === 0) {
                 setDuration(d);
+              }
+              if (
+                !useRemux &&
+                !initialDirectSeekAppliedRef.current &&
+                initialProgress &&
+                initialProgress.positionSecs >= 15 &&
+                (movie.category === "movie" || effectiveDur >= 300) &&
+                (effectiveDur <= 0 || initialProgress.positionSecs < effectiveDur * 0.95)
+              ) {
+                initialDirectSeekAppliedRef.current = true;
+                e.currentTarget.currentTime = initialProgress.positionSecs;
               }
             }}
             onError={() => {

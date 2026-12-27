@@ -45,7 +45,7 @@ pub struct MediaProbeResult {
     pub ffmpeg_available: bool,
 }
 
-fn find_binary(name: &str) -> Option<String> {
+pub(crate) fn find_binary(name: &str) -> Option<String> {
     let candidates = [
         PathBuf::from(format!("C:\\ffmpeg\\bin\\{}.exe", name)),
         PathBuf::from(format!("C:\\Program Files\\ffmpeg\\bin\\{}.exe", name)),
@@ -302,7 +302,7 @@ fn handle_client(mut stream: TcpStream) {
     };
 
     match route {
-        "/direct" => serve_direct_file(&mut stream, &file_path, range_header.as_deref()),
+        "/direct" => serve_direct_file(&mut stream, &file_path, range_header.as_deref(), None),
         "/stream" => {
             let audio_idx = params
                 .get("audio")
@@ -331,7 +331,12 @@ fn handle_client(mut stream: TcpStream) {
     }
 }
 
-fn serve_direct_file(stream: &mut TcpStream, file_path: &str, range_header: Option<&str>) {
+pub(crate) fn serve_direct_file(
+    stream: &mut TcpStream,
+    file_path: &str,
+    range_header: Option<&str>,
+    download_filename: Option<&str>,
+) {
     let Ok(mut file) = File::open(file_path) else {
         let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\n\r\n");
         return;
@@ -374,16 +379,34 @@ fn serve_direct_file(stream: &mut TcpStream, file_path: &str, range_header: Opti
         return;
     }
 
+    let disposition_hdr = match download_filename {
+        Some(name) => {
+            let safe_name: String = name
+                .chars()
+                .filter(|c| *c != '"' && *c != '\r' && *c != '\n' && *c != '\\' && *c != '/')
+                .collect();
+            format!(
+                "Content-Disposition: attachment; filename=\"{}\"\r\n",
+                if safe_name.is_empty() {
+                    "video.mp4".to_string()
+                } else {
+                    safe_name
+                }
+            )
+        }
+        None => String::new(),
+    };
+
     let chunk_len = end - start + 1;
     let headers = if is_partial {
         format!(
-            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-            content_type, start, end, total_len, chunk_len
+            "HTTP/1.1 206 Partial Content\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\n{}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            content_type, start, end, total_len, chunk_len, disposition_hdr
         )
     } else {
         format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
-            content_type, total_len
+            "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\n{}Access-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+            content_type, total_len, disposition_hdr
         )
     };
 
@@ -489,7 +512,7 @@ fn serve_ffmpeg_stream(
     let _ = child.wait();
 }
 
-fn serve_subtitle_vtt(stream: &mut TcpStream, file_path: &str, sub_idx: usize) {
+pub(crate) fn serve_subtitle_vtt(stream: &mut TcpStream, file_path: &str, sub_idx: usize) {
     let Some(ffmpeg) = find_binary("ffmpeg") else {
         let _ = stream.write_all(b"HTTP/1.1 500 Internal Server Error\r\n\r\n");
         return;

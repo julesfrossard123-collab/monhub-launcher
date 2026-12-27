@@ -4,6 +4,12 @@ node_modules/
 # Build outputs
 dist/
 src-tauri/target/
+mobile/dist/
+mobile/android/app/build/
+mobile/android/.gradle/
+mobile/android/local.properties
+*.apk
+*.keystore
 
 # OS / Editor
 .DS_Store

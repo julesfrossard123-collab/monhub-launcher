@@ -27,110 +27,280 @@
 
 :root {
   --accent: #6366f1;
+  --accent-2: #a855f7;
+  --accent-rgb: 99, 102, 241;
+  --accent-2-rgb: 168, 85, 247;
   --accent-soft: rgba(99, 102, 241, 0.2);
   --accent-glow: rgba(99, 102, 241, 0.45);
+  --shelf-led-rgb: 255, 255, 255;
+  --shelf-led-opacity: 0.8;
+  --box-scale: 1;
+  --cabinet-alpha: 0.92;
+  --base-box-w: 184px;
+  --base-box-h: 260px;
+  --base-box-d: 36px;
+  --box-w: calc(var(--base-box-w) * var(--box-scale));
+  --box-h: calc(var(--base-box-h) * var(--box-scale));
+  --box-d: calc(var(--base-box-d) * var(--box-scale));
 }
 
-:root[data-accent="violet"] {
-  --accent: #a855f7;
-  --accent-soft: rgba(168, 85, 247, 0.22);
-  --accent-glow: rgba(168, 85, 247, 0.45);
+/* Global UI Corner Radius Presets (overrides Tailwind v4 radius tokens cleanly!) */
+:root[data-ui-radius="sharp"] {
+  --radius-md: 0.2rem;
+  --radius-lg: 0.25rem;
+  --radius-xl: 0.3rem;
+  --radius-2xl: 0.4rem;
 }
 
-:root[data-accent="crimson"] {
-  --accent: #f43f5e;
-  --accent-soft: rgba(244, 63, 94, 0.22);
-  --accent-glow: rgba(244, 63, 94, 0.45);
+:root[data-ui-radius="round"] {
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.25rem;
+  --radius-2xl: 1.65rem;
 }
 
-:root[data-accent="cyan"] {
-  --accent: #06b6d4;
-  --accent-soft: rgba(6, 182, 212, 0.22);
-  --accent-glow: rgba(6, 182, 212, 0.45);
+/* Global UI Typography Presets (Windows native high-legibility stacks!) */
+:root[data-ui-font="gaming"] body {
+  font-family: "Bahnschrift", "DIN Alternate", "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.012em;
 }
 
-:root[data-accent="emerald"] {
-  --accent: #10b981;
-  --accent-soft: rgba(16, 185, 129, 0.22);
-  --accent-glow: rgba(16, 185, 129, 0.45);
+:root[data-ui-font="mono"] body {
+  font-family: "Cascadia Code", "JetBrains Mono", "Consolas", monospace;
 }
 
-:root[data-accent="amber"] {
-  --accent: #f59e0b;
-  --accent-soft: rgba(245, 158, 11, 0.22);
-  --accent-glow: rgba(245, 158, 11, 0.45);
+:root[data-ui-font="clean"] body {
+  font-family: "Aptos", "Calibri", "Inter", system-ui, sans-serif;
 }
 
 body {
-  background: radial-gradient(circle at 18% 0%, rgba(99, 102, 241, 0.16), transparent 40%),
-    radial-gradient(circle at 85% 15%, rgba(236, 72, 153, 0.1), transparent 36%),
+  background: radial-gradient(circle at 16% 0%, rgba(var(--accent-rgb), 0.18), transparent 44%),
+    radial-gradient(circle at 86% 18%, rgba(var(--accent-2-rgb), 0.12), transparent 40%),
     #080a0f;
   color: #e2e8f0;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   overflow: hidden;
   user-select: none;
+  transition: background 450ms ease;
 }
 
-:root[data-theme="crimson_gx"] body {
-  background: radial-gradient(circle at 15% 0%, rgba(244, 63, 94, 0.24), transparent 42%),
-    radial-gradient(circle at 90% 90%, rgba(159, 18, 57, 0.22), transparent 42%),
-    #0b070a;
+/* ============================================================================
+   8 Custom 3D Shelf & Cabinet Material Finishes
+   IMPORTANT: NEVER add backdrop-filter, filter, transform, opacity<1, isolation,
+   or z-index on .shelf-cabinet / .shelf-wood-plank — they must remain free of
+   CSS stacking contexts so an opening .box-slot (z-index: 60) rises cleanly
+   ABOVE lower shelves AND above the z-40 dark backdrop overlay!
+   ============================================================================ */
+.shelf-cabinet {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% 0%, rgba(var(--shelf-led-rgb), calc(0.09 * var(--shelf-led-opacity))) 0%, transparent 70%),
+    linear-gradient(180deg, rgba(16, 20, 32, var(--cabinet-alpha)) 0%, rgba(9, 11, 18, min(1, calc(var(--cabinet-alpha) + 0.04))) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 28px 40px -20px rgba(var(--shelf-led-rgb), calc(0.08 * var(--shelf-led-opacity))),
+    inset 0 -18px 28px rgba(0, 0, 0, 0.72),
+    0 24px 48px -16px rgba(0, 0, 0, 0.75);
 }
 
-:root[data-theme="crimson_gx"] .shelf-wood-plank {
+.shelf-wood-plank {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0) 14%),
+    linear-gradient(180deg, #332520 0%, #1d1513 44%, #0e0a09 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -3px 8px rgba(0, 0, 0, 0.85),
+    0 12px 24px rgba(0, 0, 0, 0.65);
+}
+
+:root[data-shelf-material="oak"] .shelf-wood-plank {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 235, 200, 0.04) 0 3px, transparent 3px 11px),
+    linear-gradient(180deg, rgba(255, 238, 210, 0.24) 0%, #7c5432 14%, #52351e 58%, #2e1d0f 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 230, 190, 0.35), 0 14px 28px rgba(0, 0, 0, 0.7);
+}
+
+:root[data-shelf-material="ebony"] .shelf-cabinet {
+  background: linear-gradient(180deg, rgba(12, 12, 16, var(--cabinet-alpha)) 0%, rgba(6, 6, 9, var(--cabinet-alpha)) 100%);
+}
+:root[data-shelf-material="ebony"] .shelf-wood-plank {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, #18181f 14%, #0c0c10 60%, #050507 100%);
+}
+
+:root[data-shelf-material="carbon"] .shelf-cabinet {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% 0%, rgba(var(--shelf-led-rgb), calc(0.1 * var(--shelf-led-opacity))) 0%, transparent 70%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.018) 0 4px, transparent 4px 8px),
+    linear-gradient(180deg, rgba(16, 18, 24, var(--cabinet-alpha)) 0%, rgba(9, 10, 14, var(--cabinet-alpha)) 100%);
+}
+:root[data-shelf-material="carbon"] .shelf-wood-plank {
+  background:
+    linear-gradient(180deg, rgba(var(--accent-rgb), 0.52) 0%, transparent 12%),
+    repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.05) 0 4px, rgba(0, 0, 0, 0.25) 4px 8px),
+    linear-gradient(180deg, #222630 0%, #11131a 55%, #07080c 100%);
+  box-shadow: 0 14px 28px rgba(0, 0, 0, 0.85), 0 0 18px rgba(var(--accent-rgb), 0.2);
+}
+
+:root[data-shelf-material="glass"] .shelf-cabinet {
+  background:
+    linear-gradient(125deg, rgba(255, 255, 255, 0.09) 0%, transparent 38%, rgba(186, 230, 253, 0.05) 65%, transparent 100%),
+    radial-gradient(ellipse 85% 45% at 50% 0%, rgba(var(--shelf-led-rgb), calc(0.16 * var(--shelf-led-opacity))) 0%, transparent 72%),
+    linear-gradient(180deg, rgba(30, 41, 59, calc(var(--cabinet-alpha) * 0.48)) 0%, rgba(15, 23, 42, calc(var(--cabinet-alpha) * 0.62)) 100%);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+:root[data-shelf-material="glass"] .shelf-wood-plank {
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.42) 0%, rgba(186, 230, 253, 0.22) 16%, rgba(15, 23, 42, 0.7) 75%, rgba(15, 23, 42, 0.88) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.5), 0 14px 30px rgba(0, 0, 0, 0.55);
+}
+
+:root[data-shelf-material="steel"] .shelf-wood-plank {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 2px, transparent 2px 6px),
+    linear-gradient(180deg, rgba(226, 232, 240, 0.45) 0%, #64748b 14%, #334155 55%, #0f172a 100%);
+  box-shadow: inset 0 1px 0 rgba(241, 245, 249, 0.45), 0 14px 28px rgba(0, 0, 0, 0.78);
+}
+
+:root[data-shelf-material="marble"] .shelf-wood-plank {
+  background:
+    linear-gradient(118deg, transparent 22%, rgba(251, 191, 36, 0.24) 24%, transparent 26%, transparent 62%, rgba(255, 255, 255, 0.14) 63.5%, transparent 65%),
+    linear-gradient(180deg, rgba(251, 191, 36, 0.28) 0%, #24201f 15%, #121010 60%, #070606 100%);
+  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.35), 0 16px 32px rgba(0, 0, 0, 0.85);
+}
+
+:root[data-shelf-material="neon"] .shelf-wood-plank {
+  background:
+    linear-gradient(90deg, rgba(var(--accent-rgb), 0.75) 0%, rgba(var(--accent-2-rgb), 0.75) 50%, rgba(var(--accent-rgb), 0.75) 100%) top / 100% 2.5px no-repeat,
+    linear-gradient(180deg, rgba(var(--accent-rgb), 0.28) 0%, rgba(24, 14, 40, 0.96) 20%, rgba(11, 8, 22, 0.98) 68%, #07050e 100%);
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.92), 0 0 24px rgba(var(--accent-rgb), 0.3);
+}
+
+/* Dynamic Showcase LED Bar (Accent, Warm, White, Custom RGB, Animated Rainbow, or Off!) */
+@keyframes rainbowLedShift {
+  0% { background-position: 0% 50%; }
+  100% { background-position: 200% 50%; }
+}
+
+.shelf-led-bar {
   background: linear-gradient(
-    180deg,
-    rgba(244, 63, 94, 0.55) 0%,
-    rgba(42, 14, 24, 0.96) 14%,
-    rgba(20, 9, 14, 0.98) 65%,
-    rgba(10, 5, 8, 1) 100%
+    90deg,
+    transparent 2%,
+    rgba(var(--shelf-led-rgb), 0.45) 18%,
+    rgba(var(--shelf-led-rgb), 0.95) 50%,
+    rgba(var(--shelf-led-rgb), 0.45) 82%,
+    transparent 98%
   );
-  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.92), 0 0 22px rgba(244, 63, 94, 0.22);
+  box-shadow:
+    0 2px 18px 3px rgba(var(--shelf-led-rgb), calc(0.42 * var(--shelf-led-opacity))),
+    0 6px 32px 4px rgba(var(--shelf-led-rgb), calc(0.22 * var(--shelf-led-opacity)));
+  opacity: var(--shelf-led-opacity) !important;
+  transition: opacity 260ms ease, background 260ms ease, box-shadow 260ms ease;
 }
 
-:root[data-theme="cyberpunk"] body {
-  background: radial-gradient(circle at 15% 0%, rgba(236, 72, 153, 0.22), transparent 40%),
-    radial-gradient(circle at 88% 12%, rgba(6, 182, 212, 0.18), transparent 38%),
-    #080612;
-}
-
-:root[data-theme="cyberpunk"] .shelf-wood-plank {
+:root[data-shelf-led="rainbow"] .shelf-led-bar {
   background: linear-gradient(
-    180deg,
-    rgba(236, 72, 153, 0.55) 0%,
-    rgba(30, 18, 48, 0.96) 14%,
-    rgba(16, 11, 28, 0.98) 65%,
-    rgba(8, 6, 16, 1) 100%
+    90deg,
+    #f43f5e,
+    #f59e0b,
+    #10b981,
+    #06b6d4,
+    #6366f1,
+    #ec4899,
+    #f43f5e
   );
-  box-shadow: 0 18px 36px rgba(0, 0, 0, 0.92), 0 0 22px rgba(236, 72, 153, 0.2);
+  background-size: 200% 100%;
+  animation: rainbowLedShift 6s linear infinite;
+  box-shadow: 0 2px 22px 3px rgba(var(--accent-rgb), calc(0.45 * var(--shelf-led-opacity)));
 }
 
-:root[data-theme="steel"] body {
-  background: radial-gradient(circle at 20% 0%, rgba(148, 163, 184, 0.16), transparent 40%),
-    #0a0d12;
+/* ============================================================================
+   Living Animated Ambient Background Effects
+   ============================================================================ */
+@keyframes auroraDriftA {
+  0%, 100% { transform: translate3d(-8%, -6%, 0) rotate(-6deg) scale(1.05); }
+  50% { transform: translate3d(10%, 6%, 0) rotate(5deg) scale(1.16); }
 }
 
-:root[data-theme="steel"] .shelf-wood-plank {
-  background: linear-gradient(
-    180deg,
-    rgba(226, 232, 240, 0.35) 0%,
-    rgba(71, 85, 105, 0.9) 14%,
-    rgba(30, 41, 59, 0.96) 55%,
-    rgba(15, 23, 42, 1) 100%
-  );
+@keyframes auroraDriftB {
+  0%, 100% { transform: translate3d(8%, 4%, 0) rotate(8deg) scale(1.1); }
+  50% { transform: translate3d(-10%, -5%, 0) rotate(-5deg) scale(0.98); }
 }
 
-:root[data-theme="minimal"] body {
-  background: #0a0a0c;
+.ambient-aurora-band {
+  position: absolute;
+  inset: -25%;
+  filter: blur(72px);
+  will-change: transform;
 }
 
-:root[data-theme="minimal"] .shelf-cabinet {
-  background: rgba(14, 14, 18, 0.85);
-  box-shadow: none;
+.ambient-aurora-a {
+  background: radial-gradient(ellipse 55% 32% at 32% 28%, rgba(var(--accent-rgb), 0.42), transparent 72%);
+  animation: auroraDriftA 18s ease-in-out infinite;
 }
 
-:root[data-theme="minimal"] .shelf-wood-plank {
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, #16161c 12%, #0e0e12 100%);
+.ambient-aurora-b {
+  background: radial-gradient(ellipse 52% 30% at 72% 62%, rgba(var(--accent-2-rgb), 0.36), transparent 72%);
+  animation: auroraDriftB 23s ease-in-out infinite;
+}
+
+@keyframes synthGridScroll {
+  0% { background-position: 0 0, 0 0; }
+  100% { background-position: 0 48px, 0 0; }
+}
+
+.ambient-synth-horizon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 42%;
+  height: 180px;
+  background: radial-gradient(ellipse 75% 55% at 50% 100%, rgba(var(--accent-rgb), 0.34), rgba(var(--accent-2-rgb), 0.14) 55%, transparent 80%);
+}
+
+.ambient-synth-grid {
+  position: absolute;
+  left: -30%;
+  right: -30%;
+  bottom: -18%;
+  height: 62%;
+  transform: perspective(540px) rotateX(64deg);
+  transform-origin: center top;
+  background-image:
+    linear-gradient(to bottom, rgba(var(--accent-rgb), 0.34) 1px, transparent 1px),
+    linear-gradient(to right, rgba(var(--accent-2-rgb), 0.28) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: linear-gradient(to bottom, transparent 0%, black 28%, black 85%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 28%, black 85%, transparent 100%);
+  animation: synthGridScroll 4.2s linear infinite;
+}
+
+@keyframes meshPulse {
+  0%, 100% { transform: scale(1) translate3d(0, 0, 0); }
+  50% { transform: scale(1.16) translate3d(3%, -3%, 0); }
+}
+
+.ambient-mesh-orb {
+  position: absolute;
+  border-radius: 9999px;
+  filter: blur(95px);
+  will-change: transform;
+}
+
+.ambient-mesh-orb-a {
+  left: -10%;
+  top: -12%;
+  width: 52vw;
+  height: 52vw;
+  background: radial-gradient(circle, rgba(var(--accent-rgb), 0.36), transparent 68%);
+  animation: meshPulse 14s ease-in-out infinite;
+}
+
+.ambient-mesh-orb-b {
+  right: -12%;
+  bottom: -16%;
+  width: 48vw;
+  height: 48vw;
+  background: radial-gradient(circle, rgba(var(--accent-2-rgb), 0.32), transparent 68%);
+  animation: meshPulse 19s ease-in-out infinite reverse;
 }
 
 .accent-active {
@@ -140,64 +310,25 @@ body {
 
 body.gamepad-active :focus,
 body.gamepad-active [data-gamepad-focused="true"] {
-  outline: 3px solid #818cf8 !important;
+  outline: 3px solid var(--accent) !important;
   outline-offset: 2px !important;
-  box-shadow: 0 0 0 5px rgba(99, 102, 241, 0.28), 0 0 24px rgba(99, 102, 241, 0.45) !important;
-}
-
-:root {
-  --box-w: 184px;
-  --box-h: 260px;
-  --box-d: 36px;
+  box-shadow: 0 0 0 5px var(--accent-soft), 0 0 24px var(--accent-glow) !important;
 }
 
 @media (min-width: 1500px) {
   :root {
-    --box-w: 224px;
-    --box-h: 318px;
-    --box-d: 44px;
+    --base-box-w: 224px;
+    --base-box-h: 318px;
+    --base-box-d: 44px;
   }
 }
 
 @media (min-width: 1900px) {
   :root {
-    --box-w: 268px;
-    --box-h: 380px;
-    --box-d: 52px;
+    --base-box-w: 268px;
+    --base-box-h: 380px;
+    --base-box-d: 52px;
   }
-}
-
-.shelf-cabinet {
-  background:
-    radial-gradient(ellipse 80% 45% at 50% 0%, rgba(255, 255, 255, 0.065) 0%, transparent 70%),
-    linear-gradient(180deg, rgba(16, 20, 32, 0.92) 0%, rgba(9, 11, 18, 0.97) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    inset 0 28px 40px -20px rgba(255, 255, 255, 0.045),
-    inset 0 -18px 28px rgba(0, 0, 0, 0.72),
-    0 24px 48px -16px rgba(0, 0, 0, 0.75);
-}
-
-.shelf-wood-plank {
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.12) 0%, rgba(255, 255, 255, 0) 14%),
-    linear-gradient(180deg, #272226 0%, #171419 42%, #0c0a0e 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    inset 0 -3px 8px rgba(0, 0, 0, 0.85),
-    0 12px 24px rgba(0, 0, 0, 0.65);
-}
-
-.shelf-led-bar {
-  background: linear-gradient(
-    90deg,
-    transparent 2%,
-    rgba(255, 255, 255, 0.32) 18%,
-    rgba(255, 255, 255, 0.65) 50%,
-    rgba(255, 255, 255, 0.32) 82%,
-    transparent 98%
-  );
-  box-shadow: 0 2px 18px 2px rgba(255, 255, 255, 0.16);
 }
 
 .shelf-perspective {
@@ -239,14 +370,16 @@ body.gamepad-active [data-gamepad-focused="true"] {
 }
 
 .box-slot:hover,
-.box-slot:focus,
+.box-slot:focus-visible,
+body.gamepad-active .box-slot:focus,
 .box-slot[data-active-box="true"] {
   width: calc(var(--box-w) + 40px);
   z-index: 30;
 }
 
 .box-slot:hover::after,
-.box-slot:focus::after,
+.box-slot:focus-visible::after,
+body.gamepad-active .box-slot:focus::after,
 .box-slot[data-active-box="true"]::after {
   opacity: 0.72;
   transform: scaleX(1.18) translateY(8px);
@@ -287,7 +420,8 @@ body.gamepad-active [data-gamepad-focused="true"] {
 }
 
 .box-slot:hover .box-3d,
-.box-slot:focus .box-3d,
+.box-slot:focus-visible .box-3d,
+body.gamepad-active .box-slot:focus .box-3d,
 .box-slot[data-active-box="true"] .box-3d {
   transform: translateY(-24px) translateZ(72px) rotateY(var(--ry)) rotateX(var(--rx));
 }
@@ -616,19 +750,23 @@ body.gamepad-active [data-gamepad-focused="true"] {
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) rotateX(0deg) rotateY(0deg) scale(1);
+    transform: translate3d(0, 0, 2px) rotateX(0deg) rotateY(0deg) scale(1);
   }
 }
 
 @keyframes vinylEjectFromPlatter {
   0% {
     opacity: 1;
-    transform: translate3d(0, 0, 0) rotateX(0deg) scale(1);
+    transform: translate3d(0, 0, 2px) rotateX(0deg) scale(1);
   }
   100% {
     opacity: 0;
     transform: translate3d(-110px, -70px, 120px) rotateX(28deg) scale(0.84);
   }
+}
+
+.vinyl-seated {
+  transform: translateZ(2px);
 }
 
 .vinyl-dropping {
@@ -739,6 +877,7 @@ body.gamepad-active [data-gamepad-focused="true"] {
 
 /* Extruded 3D Walnut & Satin Titanium Studio Turntable Plinth */
 .turntable-studio-deck {
+  transform-style: preserve-3d;
   background:
     radial-gradient(ellipse 85% 50% at 35% 0%, rgba(255, 255, 255, 0.11) 0%, transparent 65%),
     repeating-linear-gradient(
@@ -796,11 +935,12 @@ body.gamepad-active [data-gamepad-focused="true"] {
 .gatefold-front-hinge {
   transform-origin: left center;
   transform-style: preserve-3d;
+  transform: translateZ(2px) rotateY(0deg);
   transition: transform 760ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .gatefold-front-hinge-open {
-  transform: rotateY(-180deg);
+  transform: translateZ(2px) rotateY(-180deg);
 }
 
 .gatefold-hd-body {
@@ -832,15 +972,20 @@ body.gamepad-active [data-gamepad-focused="true"] {
   transform: translateY(-14px) translateZ(26px) rotateX(var(--rx)) rotateY(var(--ry));
 }
 
+.vinyl-sleeve-cover {
+  transform: translateZ(4px);
+}
+
 .vinyl-sleeve-disc {
-  transform: translateX(0%) rotate(0deg);
+  transform: translate3d(0%, 0, -4px) rotate(0deg);
   transition: transform 460ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
 .vinyl-sleeve-card:hover .vinyl-sleeve-disc,
+.vinyl-sleeve-card:focus-within .vinyl-sleeve-disc,
 .vinyl-sleeve-card[data-selected="true"] .vinyl-sleeve-disc {
-  transform: translateX(42%) rotate(68deg);
+  transform: translate3d(42%, 0, -4px) rotate(68deg);
 }
 
 .vinyl-sleeve-gloss {
@@ -857,4 +1002,22 @@ body.gamepad-active [data-gamepad-focused="true"] {
       rgba(255, 255, 255, 0) 38%,
       rgba(0, 0, 0, 0.32) 100%
     );
+}
+
+/* ============================================================================
+   3D TOP-DOWN CIRCULAR GAME ROULETTE STAGE
+   ============================================================================ */
+.roulette-3d-stage {
+  perspective: 1650px;
+  perspective-origin: 50% 42%;
+}
+
+.roulette-3d-ring {
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.roulette-3d-box {
+  transform-style: preserve-3d;
+  will-change: transform;
 }
