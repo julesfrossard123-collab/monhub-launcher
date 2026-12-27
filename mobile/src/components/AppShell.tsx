@@ -25,7 +25,7 @@ interface AppShellProps {
 
 const TABS: { id: MobileTab; label: string; icon: typeof Film; badge?: string }[] = [
   { id: "videos", label: "Vidéos", icon: Film },
-  { id: "games", label: "Jeux", icon: Gamepad2, badge: "P3" },
+  { id: "games", label: "Jeux", icon: Gamepad2 },
   { id: "music", label: "Vinyle", icon: Disc3, badge: "P2" },
   { id: "mods", label: "Mods", icon: Layers, badge: "P2" },
   { id: "pc", label: "Mon PC", icon: Monitor },

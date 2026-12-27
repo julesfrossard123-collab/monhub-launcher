@@ -2,9 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import QRCode from "qrcode";
 import {
   Check,
+  Cloud,
   Copy,
+  Download,
+  ExternalLink,
+  Gamepad2,
   Globe,
   Loader2,
+  Play,
   QrCode,
   RefreshCw,
   Shield,
@@ -12,7 +17,7 @@ import {
   Wifi,
 } from "lucide-react";
 import { api } from "../api";
-import type { RemotePairingInfo } from "../types";
+import type { CloudGamingStatus, RemotePairingInfo } from "../types";
 
 interface MobileCompanionSectionProps {
   onNotify: (message: string, isError?: boolean) => void;
@@ -20,6 +25,8 @@ interface MobileCompanionSectionProps {
 
 export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps) {
   const [info, setInfo] = useState<RemotePairingInfo | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudGamingStatus | null>(null);
+  const [cloudBusy, setCloudBusy] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -28,14 +35,57 @@ export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps
   const loadInfo = useCallback(async () => {
     setLoading(true);
     try {
-      const data = await api.getRemotePairingInfo();
+      const [data, cloud] = await Promise.all([
+        api.getRemotePairingInfo(),
+        api.getCloudGamingStatus().catch(() => null),
+      ]);
       setInfo(data);
+      setCloudStatus(cloud);
     } catch (err) {
       onNotify(`Erreur serveur mobile : ${String(err)}`, true);
     } finally {
       setLoading(false);
     }
   }, [onNotify]);
+
+  const handleInstallSunshine = async () => {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    try {
+      const msg = await api.installSunshineHost();
+      onNotify(msg);
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleStartSunshine = async () => {
+    if (cloudBusy) return;
+    setCloudBusy(true);
+    try {
+      const next = await api.startCloudGamingHost();
+      setCloudStatus(next);
+      onNotify(
+        next.running
+          ? `${next.provider === "apollo" ? "Apollo" : "Sunshine"} démarré et prêt pour Moonlight !`
+          : "Démarrage demandé — clique sur Actualiser dans quelques secondes."
+      );
+    } catch (err) {
+      onNotify(String(err), true);
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleOpenSunshineUi = async () => {
+    try {
+      await api.openSunshineWebUi();
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
 
   useEffect(() => {
     loadInfo();
@@ -401,6 +451,142 @@ export function MobileCompanionSection({ onNotify }: MobileCompanionSectionProps
               afficher le QR code d&apos;appairage Android.
             </div>
           )}
+
+          {/* Cloud Gaming Host Card (Sunshine / Apollo + Moonlight) */}
+          <div className="rounded-2xl border border-indigo-500/25 bg-gradient-to-br from-indigo-950/35 via-[#0d1220] to-[#0b0e18] p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/35">
+                  <Cloud className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-bold text-white">
+                      Cloud Gaming Personnel (Sunshine / Apollo ↔ Moonlight)
+                    </h3>
+                    {cloudStatus && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          cloudStatus.running
+                            ? "bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/35"
+                            : cloudStatus.installed
+                              ? "bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35"
+                              : "bg-slate-700/70 text-slate-300"
+                        }`}
+                      >
+                        {cloudStatus.running
+                          ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} actif`
+                          : cloudStatus.installed
+                            ? `${cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"} arrêté`
+                            : "Non installé"}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-400">
+                    Streame tes jeux PC en 60 FPS faible latence sur ton téléphone avec ta manette
+                    Bluetooth via Moonlight
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {cloudStatus && !cloudStatus.installed && (
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={handleInstallSunshine}
+                    className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-lg shadow-indigo-600/25 hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    {cloudBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="h-3.5 w-3.5" />
+                    )}
+                    Installer Sunshine (1 clic)
+                  </button>
+                )}
+
+                {cloudStatus && cloudStatus.installed && !cloudStatus.running && (
+                  <button
+                    type="button"
+                    disabled={cloudBusy}
+                    onClick={handleStartSunshine}
+                    className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    {cloudBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    Démarrer {cloudStatus.provider === "apollo" ? "Apollo" : "Sunshine"}
+                  </button>
+                )}
+
+                {cloudStatus && cloudStatus.running && (
+                  <button
+                    type="button"
+                    onClick={handleOpenSunshineUi}
+                    className="flex items-center gap-1.5 rounded-xl border border-indigo-400/35 bg-indigo-500/15 px-3.5 py-2 text-xs font-bold text-indigo-200 hover:bg-indigo-500/25"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Ouvrir l&apos;interface PIN (47990)
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {cloudStatus && (
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-300">
+                <span className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1">
+                  <Gamepad2 className="h-3.5 w-3.5 text-indigo-300" />
+                  Manette virtuelle (ViGEmBus) :{" "}
+                  <strong
+                    className={cloudStatus.vigemInstalled ? "text-emerald-300" : "text-amber-300"}
+                  >
+                    {cloudStatus.vigemInstalled ? "Installée" : "Sera installée avec Sunshine"}
+                  </strong>
+                </span>
+                {cloudStatus.lanIp && (
+                  <button
+                    type="button"
+                    onClick={() => copyText("cloud-lan", cloudStatus.lanIp!, "IP hôte Wi-Fi")}
+                    className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1 hover:bg-white/10"
+                  >
+                    <span>
+                      Hôte Moonlight Wi-Fi :{" "}
+                      <strong className="font-mono text-sky-300">{cloudStatus.lanIp}</strong>
+                    </span>
+                    {copiedField === "cloud-lan" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-slate-400" />
+                    )}
+                  </button>
+                )}
+                {cloudStatus.tailscaleIp && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText("cloud-ts", cloudStatus.tailscaleIp!, "IP hôte Tailscale")
+                    }
+                    className="flex items-center gap-1.5 rounded-lg bg-black/30 px-2.5 py-1 hover:bg-white/10"
+                  >
+                    <span>
+                      Hôte 4G/5G (Tailscale) :{" "}
+                      <strong className="font-mono text-emerald-300">
+                        {cloudStatus.tailscaleIp}
+                      </strong>
+                    </span>
+                    {copiedField === "cloud-ts" ? (
+                      <Check className="h-3 w-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="h-3 w-3 text-slate-400" />
+                    )}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       ) : null}
     </section>

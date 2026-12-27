@@ -97,6 +97,9 @@ export function MobilePlayer({
   const lastSavedPosRef = useRef(0);
   const latestPosRef = useRef({ pos: 0, dur: 0 });
   const directResumeAppliedRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  const sheetOpenRef = useRef(false);
 
   const [probeData, setProbeData] = useState<MediaProbeResponse | null>(null);
   const [quality, setQuality] = useState<StreamQuality>(defaultQuality);
@@ -128,16 +131,18 @@ export function MobilePlayer({
     latestPosRef.current = { pos: currentTime, dur: duration };
   }, [currentTime, duration]);
 
-  // Lock landscape & hide status bar on native Android Capacitor (safely no-ops on web)
+  useEffect(() => {
+    sheetOpenRef.current = sheetOpen;
+  }, [sheetOpen]);
+
+  // Lock landscape & hide status bar on native Android Capacitor (safely no-ops on web).
+  // Mounted ONCE: onClose is read through a ref so parent re-renders never re-lock the screen.
   useEffect(() => {
     ScreenOrientation.lock({ orientation: "landscape" }).catch(() => {});
     StatusBar.hide().catch(() => {});
     const backListener = CapApp.addListener("backButton", () => {
-      setSheetOpen((open) => {
-        if (open) return false;
-        onClose();
-        return false;
-      });
+      if (sheetOpenRef.current) setSheetOpen(false);
+      else onCloseRef.current();
     });
 
     return () => {
@@ -145,7 +150,7 @@ export function MobilePlayer({
       StatusBar.show().catch(() => {});
       backListener.then((l) => l.remove()).catch(() => {});
     };
-  }, [onClose]);
+  }, []);
 
   const stopCurrentHls = useCallback(async () => {
     if (hlsRef.current) {
@@ -278,6 +283,7 @@ export function MobilePlayer({
       if (!v) return;
 
       if (targetMode === "direct") {
+        directResumeAppliedRef.current = false;
         setStartOffsetSec(0);
         setRawTime(streamStartReq);
         v.src = client.getDirectUrl(item.mediaId);

@@ -101,3 +101,51 @@ export interface ConnectionState {
   hwEncoder: string;
   error?: string | null;
 }
+
+export interface RemoteGameItem {
+  gameId: string;
+  name: string;
+  platform: string;
+  installDrive?: string | null;
+  playtimeMinutes?: number | null;
+  lastPlayed?: number | null;
+  hasLocalCover: boolean;
+  coverUrl?: string | null;
+}
+
+export interface RemoteUninstalledGameItem {
+  appId: string;
+  name: string;
+  platform: string;
+  playtimeMinutes?: number | null;
+  lastPlayed?: number | null;
+  coverUrl?: string | null;
+}
+
+export interface SteamInstallProgress {
+  appId: string;
+  status: "not_installed" | "downloading" | "staging" | "paused" | "installed" | string;
+  percent: number;
+  bytesDownloaded: number;
+  bytesTotal: number;
+  speedBytesPerSec: number;
+}
+
+export interface CloudGamingStatus {
+  installed: boolean;
+  provider: "apollo" | "sunshine" | "none";
+  exePath?: string | null;
+  running: boolean;
+  webUiUrl: string;
+  lanIp?: string | null;
+  tailscaleIp?: string | null;
+  vigemInstalled: boolean;
+  pcName: string;
+}
+
+export interface LaunchGameResponse {
+  ok: boolean;
+  gameId: string;
+  gameName: string;
+  cloud: CloudGamingStatus;
+}

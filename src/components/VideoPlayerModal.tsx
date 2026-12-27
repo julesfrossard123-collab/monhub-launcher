@@ -51,6 +51,10 @@ export function VideoPlayerModal({
   const lastSavedPosRef = useRef<number>(0);
   const latestPosRef = useRef<{ pos: number; dur: number }>({ pos: 0, dur: 0 });
   const [resumeBanner, setResumeBanner] = useState<string | null>(null);
+  // Keep the parent callback in a ref: App re-renders every few seconds (music polling) and a changing
+  // callback identity would otherwise re-run the save effect and rewrite config.json each time.
+  const onProgressSavedRef = useRef(onProgressSaved);
+  onProgressSavedRef.current = onProgressSaved;
 
   const [port, setPort] = useState<number | null>(null);
   const [token, setToken] = useState<string | null>(null);
@@ -163,10 +167,10 @@ export function VideoPlayerModal({
       lastSavedPosRef.current = pos;
       api
         .saveVideoProgress(mediaId, movie.category, pos, dur)
-        .then((saved) => onProgressSaved?.(mediaId, saved))
+        .then((saved) => onProgressSavedRef.current?.(mediaId, saved))
         .catch(() => {});
     },
-    [movie.mediaId, movie.category, onProgressSaved]
+    [movie.mediaId, movie.category]
   );
 
   // Save synced movie progress every 10s while playing + on close/unmount

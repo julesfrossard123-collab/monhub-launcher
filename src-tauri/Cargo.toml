@@ -1,6 +1,6 @@
 [package]
 name = "monhublauncher"
-version = "0.4.0"
+version = "0.5.0"
 description = "Launcher de bureau Windows moderne pour Jeux, Opera GX et Films VLC"
 authors = ["MonHub"]
 edition = "2021"

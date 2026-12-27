@@ -7,11 +7,14 @@ import {
 } from "./api/remoteClient";
 import { AppShell } from "./components/AppShell";
 import { ComingSoonTab } from "./components/ComingSoonTab";
+import { GamesTab } from "./components/GamesTab";
 import { MobilePlayer } from "./components/MobilePlayer";
 import { PairingScreen } from "./components/PairingScreen";
 import { PcStatusTab } from "./components/PcStatusTab";
+import { UpdateModal } from "./components/UpdateModal";
 import { VideosTab } from "./components/VideosTab";
 import { useMobileGamepad } from "./hooks/useMobileGamepad";
+import { checkMobileAppUpdate, type MobileUpdateInfo } from "./plugins/appUpdater";
 import type {
   ConnectionState,
   MobileTab,
@@ -39,6 +42,8 @@ export function App() {
   const [mediaItems, setMediaItems] = useState<RemoteMediaItem[]>([]);
   const [loadingMedia, setLoadingMedia] = useState(false);
   const [activeVideo, setActiveVideo] = useState<RemoteMediaItem | null>(null);
+  const [pendingUpdate, setPendingUpdate] = useState<MobileUpdateInfo | null>(null);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
 
   const playerHandlersRef = useRef<{
     onPlayPause?: () => void;
@@ -46,6 +51,7 @@ export function App() {
     onBack?: () => void;
     onActionY?: () => void;
   }>({});
+  const gamesModalCloseRef = useRef<(() => void) | null>(null);
 
   const client = useMemo(() => {
     if (!profile || !connection.activeBaseUrl) return null;
@@ -60,6 +66,23 @@ export function App() {
     } finally {
       setReconnecting(false);
     }
+  }, []);
+
+  // Auto-check GitHub Releases for a newer MonHub Mobile APK shortly after launch
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      checkMobileAppUpdate()
+        .then((info) => {
+          if (info.hasUpdate) {
+            setPendingUpdate(info);
+            setShowUpdateModal(true);
+          }
+        })
+        .catch(() => {
+          // silent if offline on startup
+        });
+    }, 1500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   // Auto-connect on startup and when network comes back online
@@ -145,7 +168,11 @@ export function App() {
     onPlayPause: () => playerHandlersRef.current.onPlayPause?.(),
     onSeekDelta: (s) => playerHandlersRef.current.onSeekDelta?.(s),
     onBack: () => {
-      if (activeVideo) playerHandlersRef.current.onBack?.();
+      if (activeVideo) {
+        playerHandlersRef.current.onBack?.();
+      } else if (gamesModalCloseRef.current) {
+        gamesModalCloseRef.current();
+      }
     },
     onActionY: () => {
       if (activeVideo) playerHandlersRef.current.onActionY?.();
@@ -182,7 +209,18 @@ export function App() {
           />
         )}
 
-        {(activeTab === "games" || activeTab === "music" || activeTab === "mods") && (
+        {activeTab === "games" && (
+          <GamesTab
+            client={client}
+            route={connection.route}
+            gamepadConnected={gamepad.connected}
+            onModalStateChange={(open, closeFn) => {
+              gamesModalCloseRef.current = open && closeFn ? closeFn : null;
+            }}
+          />
+        )}
+
+        {(activeTab === "music" || activeTab === "mods") && (
           <ComingSoonTab tab={activeTab} />
         )}
 
@@ -196,9 +234,20 @@ export function App() {
             onUpdateDefaultQuality={handleUpdateDefaultQuality}
             onOpenRepair={() => setRepairing(true)}
             onDisconnect={handleDisconnect}
+            onUpdateAvailable={(info) => {
+              setPendingUpdate(info);
+              setShowUpdateModal(true);
+            }}
           />
         )}
       </AppShell>
+
+      {showUpdateModal && pendingUpdate && (
+        <UpdateModal
+          update={pendingUpdate}
+          onDismiss={() => setShowUpdateModal(false)}
+        />
+      )}
 
       {activeVideo && client && (
         <MobilePlayer

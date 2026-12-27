@@ -384,6 +384,18 @@ export interface MusicTrackItem {
   spotifySearchUrl: string;
 }
 
+export interface CloudGamingStatus {
+  installed: boolean;
+  provider: "apollo" | "sunshine" | "none";
+  exePath?: string | null;
+  running: boolean;
+  webUiUrl: string;
+  lanIp?: string | null;
+  tailscaleIp?: string | null;
+  vigemInstalled: boolean;
+  pcName: string;
+}
+
 export type ActiveTab =
   | "games"
   | "mods"

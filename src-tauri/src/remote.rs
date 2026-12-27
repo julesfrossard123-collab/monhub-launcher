@@ -1,5 +1,10 @@
+use crate::cloud;
 use crate::config;
-use crate::models::{MovieEntry, RemotePairingInfo, RemoteServerConfig, VideoWatchProgress};
+use crate::games;
+use crate::models::{
+    GameEntry, MovieEntry, RemotePairingInfo, RemoteServerConfig, UninstalledGame,
+    VideoWatchProgress,
+};
 use crate::movies;
 use crate::player;
 use serde::{Deserialize, Serialize};
@@ -11,7 +16,7 @@ use std::net::{IpAddr, Ipv4Addr, TcpListener, TcpStream, UdpSocket};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -49,11 +54,47 @@ struct CatalogCache {
     loaded: bool,
 }
 
+struct GamesCatalogCache {
+    installed: Vec<GameEntry>,
+    by_id: HashMap<String, GameEntry>,
+    loaded: bool,
+    uninstalled: Vec<UninstalledGame>,
+    uninstalled_loaded: bool,
+}
+
 static SERVER_HANDLE: OnceLock<Mutex<Option<ServerHandle>>> = OnceLock::new();
 static HLS_SESSIONS: OnceLock<Mutex<HashMap<String, HlsSession>>> = OnceLock::new();
 static CATALOG: OnceLock<Mutex<CatalogCache>> = OnceLock::new();
+static GAMES_CATALOG: OnceLock<Mutex<GamesCatalogCache>> = OnceLock::new();
 static HW_ENCODER: OnceLock<String> = OnceLock::new();
 static REAPER_STARTED: OnceLock<()> = OnceLock::new();
+static THUMB_JOBS: AtomicUsize = AtomicUsize::new(0);
+const MAX_CONCURRENT_THUMB_JOBS: usize = 3;
+
+/// Caps simultaneous FFmpeg thumbnail extractions: a mobile grid can request dozens of thumbnails at once.
+struct ThumbSlot;
+
+impl ThumbSlot {
+    fn acquire() -> ThumbSlot {
+        loop {
+            let cur = THUMB_JOBS.load(Ordering::SeqCst);
+            if cur < MAX_CONCURRENT_THUMB_JOBS
+                && THUMB_JOBS
+                    .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return ThumbSlot;
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+    }
+}
+
+impl Drop for ThumbSlot {
+    fn drop(&mut self) {
+        THUMB_JOBS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn server_handle() -> &'static Mutex<Option<ServerHandle>> {
     SERVER_HANDLE.get_or_init(|| Mutex::new(None))
@@ -71,6 +112,86 @@ fn catalog() -> &'static Mutex<CatalogCache> {
             loaded: false,
         })
     })
+}
+
+fn games_catalog() -> &'static Mutex<GamesCatalogCache> {
+    GAMES_CATALOG.get_or_init(|| {
+        Mutex::new(GamesCatalogCache {
+            installed: Vec::new(),
+            by_id: HashMap::new(),
+            loaded: false,
+            uninstalled: Vec::new(),
+            uninstalled_loaded: false,
+        })
+    })
+}
+
+pub fn update_games_cache(entries: Vec<GameEntry>) {
+    if let Ok(mut guard) = games_catalog().lock() {
+        guard.by_id.clear();
+        for g in &entries {
+            guard.by_id.insert(g.id.clone(), g.clone());
+        }
+        guard.installed = entries;
+        guard.loaded = true;
+    }
+}
+
+pub fn update_uninstalled_games_cache(entries: Vec<UninstalledGame>) {
+    if let Ok(mut guard) = games_catalog().lock() {
+        guard.uninstalled = entries;
+        guard.uninstalled_loaded = true;
+    }
+}
+
+fn ensure_games_loaded(force: bool) -> Vec<GameEntry> {
+    if !force {
+        if let Ok(guard) = games_catalog().lock() {
+            if guard.loaded {
+                return guard.installed.clone();
+            }
+        }
+    }
+    let cfg = config::load_config();
+    let entries = games::scan_all_games(&cfg);
+    update_games_cache(entries.clone());
+    entries
+}
+
+fn ensure_uninstalled_loaded(force: bool) -> Vec<UninstalledGame> {
+    if !force {
+        if let Ok(guard) = games_catalog().lock() {
+            if guard.uninstalled_loaded {
+                return guard.uninstalled.clone();
+            }
+        }
+    }
+    let cfg = config::load_config();
+    let entries = games::scan_uninstalled_games(&cfg);
+    update_uninstalled_games_cache(entries.clone());
+    entries
+}
+
+fn lookup_game_entry(game_id: &str) -> Option<GameEntry> {
+    {
+        if let Ok(guard) = games_catalog().lock() {
+            if let Some(found) = guard.by_id.get(game_id) {
+                return Some(found.clone());
+            }
+            if guard.loaded {
+                return None;
+            }
+        }
+    }
+    let _ = ensure_games_loaded(true);
+    games_catalog()
+        .lock()
+        .ok()
+        .and_then(|g| g.by_id.get(game_id).cloned())
+}
+
+pub fn is_safe_steam_app_id(app_id: &str) -> bool {
+    !app_id.is_empty() && app_id.len() <= 12 && app_id.bytes().all(|b| b.is_ascii_digit())
 }
 
 pub fn generate_secure_token(byte_len: usize) -> String {
@@ -142,20 +263,9 @@ fn is_private_lan_ipv4(ip: Ipv4Addr) -> bool {
 }
 
 pub fn detect_lan_ip() -> Option<String> {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-        if sock.connect("8.8.8.8:80").is_ok() {
-            if let Ok(addr) = sock.local_addr() {
-                if let IpAddr::V4(v4) = addr.ip() {
-                    if is_private_lan_ipv4(v4) {
-                        return Some(v4.to_string());
-                    }
-                }
-            }
-        }
-    }
-
-    // Fallback: inspect active non-Tailscale IPv4 addresses via PowerShell
-    let ps = r#"(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' -and $_.InterfaceAlias -notmatch 'vEthernet|WSL|Loopback|Tailscale' } | Sort-Object InterfaceMetric | Select-Object -First 1 -ExpandProperty IPAddress)"#;
+    // Prefer real physical Ethernet/Wi-Fi adapters first so active VPNs (PrivadoVPN, OpenVPN, WireGuard, etc.)
+    // never hijack the LAN URL encoded into the pairing QR code!
+    let ps = r#"(Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[0-1])\.)' -and $_.PrefixOrigin -ne 'WellKnown' -and $_.InterfaceAlias -notmatch 'vEthernet|WSL|Loopback|Tailscale|VPN|OpenVPN|WireGuard|Privado|Nord|Proton|Mullvad|ZeroTier|Virtual|VMware|VirtualBox|Hyper-V|TAP|TUN' } | Sort-Object @{Expression={ if ($_.IPAddress -match '^192\.168\.') { 0 } else { 1 } }}, InterfaceMetric | Select-Object -First 1 -ExpandProperty IPAddress)"#;
     if let Ok(out) = Command::new("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", ps])
         .creation_flags(CREATE_NO_WINDOW)
@@ -166,6 +276,19 @@ pub fn detect_lan_ip() -> Option<String> {
             if let Ok(v4) = s.parse::<Ipv4Addr>() {
                 if is_private_lan_ipv4(v4) {
                     return Some(v4.to_string());
+                }
+            }
+        }
+    }
+
+    // Fallback: route-based socket probe when no VPN hijacks default route
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                if let IpAddr::V4(v4) = addr.ip() {
+                    if is_private_lan_ipv4(v4) {
+                        return Some(v4.to_string());
+                    }
                 }
             }
         }
@@ -640,6 +763,76 @@ struct ProgressUpdateRequest {
     duration_secs: f64,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteGameItem {
+    game_id: String,
+    name: String,
+    platform: String,
+    install_drive: Option<String>,
+    playtime_minutes: Option<u64>,
+    last_played: Option<u64>,
+    has_local_cover: bool,
+    cover_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteUninstalledGameItem {
+    app_id: String,
+    name: String,
+    platform: String,
+    playtime_minutes: Option<u64>,
+    last_played: Option<u64>,
+    cover_url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchGameRequest {
+    #[serde(default)]
+    cloud_mode: bool,
+}
+
+fn build_remote_games_list(entries: &[GameEntry]) -> Vec<RemoteGameItem> {
+    let cfg = config::load_config();
+    entries
+        .iter()
+        .filter(|g| g.category == "game" && !cfg.hidden_items.contains(&g.id))
+        .map(|g| {
+            let has_local_cover = g
+                .cover_path
+                .as_deref()
+                .map(|p| std::path::Path::new(p).exists())
+                .unwrap_or(false);
+            RemoteGameItem {
+                game_id: g.id.clone(),
+                name: g.name.clone(),
+                platform: g.platform.clone(),
+                install_drive: g.install_drive.clone(),
+                playtime_minutes: g.playtime_minutes,
+                last_played: g.last_played,
+                has_local_cover,
+                cover_url: g.cover_url.clone(),
+            }
+        })
+        .collect()
+}
+
+fn build_remote_uninstalled_list(entries: &[UninstalledGame]) -> Vec<RemoteUninstalledGameItem> {
+    entries
+        .iter()
+        .map(|g| RemoteUninstalledGameItem {
+            app_id: g.app_id.clone(),
+            name: g.name.clone(),
+            platform: g.platform.clone(),
+            playtime_minutes: g.playtime_minutes,
+            last_played: g.last_played,
+            cover_url: g.cover_url.clone(),
+        })
+        .collect()
+}
+
 fn build_remote_media_list(entries: &[MovieEntry]) -> Vec<RemoteMediaItem> {
     let progress_map = config::get_video_progress_map();
     entries
@@ -1006,6 +1199,141 @@ fn handle_remote_client(mut stream: TcpStream) {
             stop_hls_session(session_id);
             write_json_response(&mut stream, "200 OK", &cors, &json!({ "stopped": true }));
         }
+        ("GET", ["api", "games"]) => {
+            let entries = ensure_games_loaded(false);
+            let items = build_remote_games_list(&entries);
+            write_json_response(&mut stream, "200 OK", &cors, &json!({ "items": items }));
+        }
+        ("POST", ["api", "games", "rescan"]) => {
+            let entries = ensure_games_loaded(true);
+            let items = build_remote_games_list(&entries);
+            write_json_response(&mut stream, "200 OK", &cors, &json!({ "items": items }));
+        }
+        ("GET", ["api", "games", "uninstalled"]) => {
+            let entries = ensure_uninstalled_loaded(false);
+            let items = build_remote_uninstalled_list(&entries);
+            write_json_response(&mut stream, "200 OK", &cors, &json!({ "items": items }));
+        }
+        ("POST", ["api", "games", "uninstalled", "rescan"]) => {
+            let entries = ensure_uninstalled_loaded(true);
+            let items = build_remote_uninstalled_list(&entries);
+            write_json_response(&mut stream, "200 OK", &cors, &json!({ "items": items }));
+        }
+        ("POST", ["api", "games", "uninstalled", app_id, "install"]) => {
+            if !is_safe_steam_app_id(app_id) {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &cors,
+                    &json!({ "error": "Identifiant Steam invalide" }),
+                );
+                return;
+            }
+            let uri = format!("steam://install/{}", app_id);
+            match games::launch_game(&uri, "uri") {
+                Ok(()) => {
+                    write_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &cors,
+                        &json!({ "ok": true, "appId": app_id }),
+                    );
+                }
+                Err(e) => {
+                    write_json_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &cors,
+                        &json!({ "error": e }),
+                    );
+                }
+            }
+        }
+        ("GET", ["api", "games", "uninstalled", app_id, "progress"]) => {
+            if !is_safe_steam_app_id(app_id) {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &cors,
+                    &json!({ "error": "Identifiant Steam invalide" }),
+                );
+                return;
+            }
+            let prog = games::get_steam_install_progress(app_id);
+            write_json_response(&mut stream, "200 OK", &cors, &json!(prog));
+        }
+        ("GET", ["api", "games", raw_game_id, "cover"]) => {
+            let game_id = url_decode(raw_game_id);
+            let Some(entry) = lookup_game_entry(&game_id) else {
+                write_empty_response(&mut stream, "404 Not Found", &cors);
+                return;
+            };
+            serve_game_cover(&mut stream, &entry, &cors);
+        }
+        ("POST", ["api", "games", raw_game_id, "launch"]) => {
+            let game_id = url_decode(raw_game_id);
+            let Some(entry) = lookup_game_entry(&game_id) else {
+                write_json_response(
+                    &mut stream,
+                    "404 Not Found",
+                    &cors,
+                    &json!({ "error": "Jeu introuvable dans la bibliothèque PC" }),
+                );
+                return;
+            };
+            let req: LaunchGameRequest =
+                serde_json::from_slice(&body_bytes).unwrap_or(LaunchGameRequest {
+                    cloud_mode: false,
+                });
+
+            let mut cloud_status = cloud::detect_cloud_status();
+            if req.cloud_mode && cloud_status.installed && !cloud_status.running {
+                if let Ok(started) = cloud::start_cloud_host() {
+                    cloud_status = started;
+                }
+            }
+
+            match games::launch_game(&entry.launch_target, &entry.launch_type) {
+                Ok(()) => {
+                    write_json_response(
+                        &mut stream,
+                        "200 OK",
+                        &cors,
+                        &json!({
+                            "ok": true,
+                            "gameId": entry.id,
+                            "gameName": entry.name,
+                            "cloud": cloud_status,
+                        }),
+                    );
+                }
+                Err(e) => {
+                    write_json_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        &cors,
+                        &json!({ "error": e }),
+                    );
+                }
+            }
+        }
+        ("GET", ["api", "cloud", "status"]) => {
+            let status = cloud::detect_cloud_status();
+            write_json_response(&mut stream, "200 OK", &cors, &json!(status));
+        }
+        ("POST", ["api", "cloud", "start"]) => match cloud::start_cloud_host() {
+            Ok(status) => {
+                write_json_response(&mut stream, "200 OK", &cors, &json!(status));
+            }
+            Err(e) => {
+                write_json_response(
+                    &mut stream,
+                    "400 Bad Request",
+                    &cors,
+                    &json!({ "error": e }),
+                );
+            }
+        },
         _ => {
             write_json_response(
                 &mut stream,
@@ -1017,11 +1345,46 @@ fn handle_remote_client(mut stream: TcpStream) {
     }
 }
 
+fn serve_game_cover(stream: &mut TcpStream, entry: &GameEntry, cors: &str) {
+    let Some(cover_path) = entry.cover_path.as_deref() else {
+        write_empty_response(stream, "404 Not Found", cors);
+        return;
+    };
+    let path = std::path::Path::new(cover_path);
+    let Ok(bytes) = fs::read(path) else {
+        write_empty_response(stream, "404 Not Found", cors);
+        return;
+    };
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+    let content_type = match ext.as_str() {
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/jpeg",
+    };
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: {}\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
+        content_type,
+        bytes.len(),
+        cors
+    );
+    if stream.write_all(headers.as_bytes()).is_ok() {
+        let _ = stream.write_all(&bytes);
+    }
+}
+
 fn serve_media_thumbnail(stream: &mut TcpStream, entry: &MovieEntry, cors: &str) {
     let thumb_path = movies::thumb_file_for_path(&entry.file_path);
     if !thumb_path.exists() {
+        let _slot = ThumbSlot::acquire();
         let _ = fs::create_dir_all(movies::get_thumbs_cache_dir());
-        if let Some(ffmpeg) = player::find_binary("ffmpeg") {
+        if thumb_path.exists() {
+            // another request produced it while we were waiting for a slot
+        } else if let Some(ffmpeg) = player::find_binary("ffmpeg") {
             let out_str = thumb_path.to_string_lossy().to_string();
             let ok = Command::new(&ffmpeg)
                 .args([
@@ -1391,6 +1754,16 @@ mod tests {
         let q = parse_query("auth=abc%20123&download=1");
         assert_eq!(q.get("auth").map(String::as_str), Some("abc 123"));
         assert_eq!(q.get("download").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn steam_app_id_validation_only_allows_digits() {
+        assert!(is_safe_steam_app_id("730"));
+        assert!(is_safe_steam_app_id("1172470"));
+        assert!(!is_safe_steam_app_id(""));
+        assert!(!is_safe_steam_app_id("730/../etc"));
+        assert!(!is_safe_steam_app_id("steam:730"));
+        assert!(!is_safe_steam_app_id("1234567890123"));
     }
 
     #[test]

@@ -1,8 +1,11 @@
 import { useEffect, useState } from "react";
 import {
+  CheckCircle2,
   Cpu,
+  Download,
   Globe,
   HardDrive,
+  Loader2,
   LogOut,
   QrCode,
   RefreshCw,
@@ -10,6 +13,11 @@ import {
   WifiOff,
 } from "lucide-react";
 import type { RemoteApiClient } from "../api/remoteClient";
+import {
+  checkMobileAppUpdate,
+  getInstalledAppVersion,
+  type MobileUpdateInfo,
+} from "../plugins/appUpdater";
 import type { ConnectionState, PairingProfile, PcStatusResponse, StreamQuality } from "../types";
 
 interface PcStatusTabProps {
@@ -21,6 +29,7 @@ interface PcStatusTabProps {
   onUpdateDefaultQuality: (q: StreamQuality) => void;
   onOpenRepair: () => void;
   onDisconnect: () => void;
+  onUpdateAvailable?: (info: MobileUpdateInfo) => void;
 }
 
 export function PcStatusTab({
@@ -32,8 +41,39 @@ export function PcStatusTab({
   onUpdateDefaultQuality,
   onOpenRepair,
   onDisconnect,
+  onUpdateAvailable,
 }: PcStatusTabProps) {
   const [status, setStatus] = useState<PcStatusResponse | null>(null);
+  const [appVersion, setAppVersion] = useState<string>("...");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateCheckMsg, setUpdateCheckMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    getInstalledAppVersion()
+      .then((v) => setAppVersion(v.versionName))
+      .catch(() => setAppVersion("0.4.0"));
+  }, []);
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateCheckMsg(null);
+    try {
+      const info = await checkMobileAppUpdate();
+      if (info.hasUpdate) {
+        setUpdateCheckMsg(`Nouvelle version v${info.latestVersion} disponible !`);
+        onUpdateAvailable?.(info);
+      } else {
+        setUpdateCheckMsg(`Ton application est à jour (v${info.currentVersion}).`);
+      }
+    } catch (err) {
+      setUpdateCheckMsg(
+        `Erreur vérification : ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   useEffect(() => {
     if (!client) {
@@ -199,6 +239,41 @@ export function PcStatusTab({
           </div>
         </section>
       )}
+
+      {/* Mobile App Auto-Update Card */}
+      <section className="rounded-2xl border border-white/10 bg-[#101422]/90 p-5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-white">
+              Mises à jour MonHub Mobile
+            </h3>
+            <p className="text-xs text-slate-400">
+              Version installée : <strong className="text-indigo-300">v{appVersion}</strong> •
+              Téléchargement et installation directs depuis GitHub
+            </p>
+          </div>
+          <button
+            type="button"
+            data-focusable="true"
+            disabled={checkingUpdate}
+            onClick={handleCheckUpdate}
+            className="flex items-center gap-1.5 rounded-xl border border-indigo-400/40 bg-indigo-500/20 px-3.5 py-2.5 text-xs font-bold text-indigo-100 active:scale-95 disabled:opacity-50"
+          >
+            {checkingUpdate ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            Vérifier les mises à jour
+          </button>
+        </div>
+        {updateCheckMsg && (
+          <div className="flex items-center gap-2 rounded-xl border border-white/8 bg-[#090c14] px-3 py-2 text-xs text-slate-200">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span>{updateCheckMsg}</span>
+          </div>
+        )}
+      </section>
 
       {/* Re-Pair & Disconnect */}
       <div className="flex flex-wrap gap-2.5">

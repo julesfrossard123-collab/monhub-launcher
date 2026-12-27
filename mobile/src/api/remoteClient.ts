@@ -1,10 +1,15 @@
 import type {
+  CloudGamingStatus,
   ConnectionState,
   HlsStartResponse,
+  LaunchGameResponse,
   MediaProbeResponse,
   PairingProfile,
   PcStatusResponse,
+  RemoteGameItem,
   RemoteMediaItem,
+  RemoteUninstalledGameItem,
+  SteamInstallProgress,
   StreamQuality,
   VideoWatchProgress,
 } from "../types";
@@ -302,5 +307,71 @@ export class RemoteApiClient {
       }
     );
     return res.saved ?? null;
+  }
+
+  // === Phase 3: Remote Games Library & Cloud Gaming ===
+
+  async getGames(): Promise<RemoteGameItem[]> {
+    const data = await this.requestJson<{ items: RemoteGameItem[] }>("/api/games");
+    return data.items || [];
+  }
+
+  async rescanGames(): Promise<RemoteGameItem[]> {
+    const data = await this.requestJson<{ items: RemoteGameItem[] }>("/api/games/rescan", {
+      method: "POST",
+    });
+    return data.items || [];
+  }
+
+  getGameCoverUrl(game: RemoteGameItem): string | null {
+    if (game.hasLocalCover) {
+      return `${this.baseUrl}/api/games/${encodeURIComponent(game.gameId)}/cover?auth=${encodeURIComponent(this.token)}`;
+    }
+    return game.coverUrl || null;
+  }
+
+  async launchGame(gameId: string, cloudMode: boolean): Promise<LaunchGameResponse> {
+    return this.requestJson<LaunchGameResponse>(
+      `/api/games/${encodeURIComponent(gameId)}/launch`,
+      {
+        method: "POST",
+        body: JSON.stringify({ cloudMode }),
+      }
+    );
+  }
+
+  async getUninstalledGames(): Promise<RemoteUninstalledGameItem[]> {
+    const data = await this.requestJson<{ items: RemoteUninstalledGameItem[] }>(
+      "/api/games/uninstalled"
+    );
+    return data.items || [];
+  }
+
+  async rescanUninstalledGames(): Promise<RemoteUninstalledGameItem[]> {
+    const data = await this.requestJson<{ items: RemoteUninstalledGameItem[] }>(
+      "/api/games/uninstalled/rescan",
+      { method: "POST" }
+    );
+    return data.items || [];
+  }
+
+  async installSteamGame(appId: string): Promise<void> {
+    await this.requestJson(`/api/games/uninstalled/${encodeURIComponent(appId)}/install`, {
+      method: "POST",
+    });
+  }
+
+  async getSteamInstallProgress(appId: string): Promise<SteamInstallProgress> {
+    return this.requestJson<SteamInstallProgress>(
+      `/api/games/uninstalled/${encodeURIComponent(appId)}/progress`
+    );
+  }
+
+  async getCloudStatus(): Promise<CloudGamingStatus> {
+    return this.requestJson<CloudGamingStatus>("/api/cloud/status");
+  }
+
+  async startCloudHost(): Promise<CloudGamingStatus> {
+    return this.requestJson<CloudGamingStatus>("/api/cloud/start", { method: "POST" });
   }
 }

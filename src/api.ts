@@ -2,6 +2,7 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppConfig,
+  CloudGamingStatus,
   DetectedTools,
   DriveInfo,
   FreeGameOffer,
@@ -260,6 +261,10 @@ export const api = {
   regenerateRemoteToken: () => invoke<RemotePairingInfo>("regenerate_remote_token"),
   configureRemoteFirewall: (port: number) =>
     invoke<string>("configure_remote_firewall", { port }),
+  getCloudGamingStatus: () => invoke<CloudGamingStatus>("get_cloud_gaming_status"),
+  startCloudGamingHost: () => invoke<CloudGamingStatus>("start_cloud_gaming_host"),
+  installSunshineHost: () => invoke<string>("install_sunshine_host"),
+  openSunshineWebUi: () => invoke<void>("open_sunshine_web_ui"),
   getVideoProgressMap: () => invoke<Record<string, VideoWatchProgress>>("get_video_progress_map"),
   saveVideoProgress: (
     mediaId: string,

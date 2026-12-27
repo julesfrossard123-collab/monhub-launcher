@@ -1,3 +1,4 @@
+mod cloud;
 mod config;
 mod freegames;
 mod friends;
@@ -11,6 +12,7 @@ mod player;
 mod remote;
 mod updater;
 
+use cloud::CloudGamingStatus;
 use freegames::FreeGameOffer;
 use friends::SteamFriend;
 use models::{
@@ -496,13 +498,17 @@ fn get_detected_tools() -> DetectedTools {
 #[tauri::command]
 fn scan_games() -> Vec<GameEntry> {
     let cfg = config::load_config();
-    games::scan_all_games(&cfg)
+    let list = games::scan_all_games(&cfg);
+    remote::update_games_cache(list.clone());
+    list
 }
 
 #[tauri::command]
 fn scan_uninstalled_games() -> Vec<UninstalledGame> {
     let cfg = config::load_config();
-    games::scan_uninstalled_games(&cfg)
+    let list = games::scan_uninstalled_games(&cfg);
+    remote::update_uninstalled_games_cache(list.clone());
+    list
 }
 
 #[tauri::command]
@@ -734,6 +740,30 @@ async fn regenerate_remote_token() -> Result<RemotePairingInfo, String> {
     tauri::async_runtime::spawn_blocking(remote::regenerate_auth_token)
         .await
         .map_err(|e| format!("Erreur thread regénération jeton: {}", e))?
+}
+
+#[tauri::command]
+async fn get_cloud_gaming_status() -> Result<CloudGamingStatus, String> {
+    tauri::async_runtime::spawn_blocking(cloud::detect_cloud_status)
+        .await
+        .map_err(|e| format!("Erreur statut Cloud Gaming : {}", e))
+}
+
+#[tauri::command]
+async fn start_cloud_gaming_host() -> Result<CloudGamingStatus, String> {
+    tauri::async_runtime::spawn_blocking(cloud::start_cloud_host)
+        .await
+        .map_err(|e| format!("Erreur démarrage Cloud Gaming : {}", e))?
+}
+
+#[tauri::command]
+fn install_sunshine_host() -> Result<String, String> {
+    cloud::install_sunshine_host()
+}
+
+#[tauri::command]
+fn open_sunshine_web_ui() -> Result<(), String> {
+    cloud::open_sunshine_web_ui()
 }
 
 #[tauri::command]
@@ -1059,6 +1089,10 @@ pub fn run() {
             set_remote_server_settings,
             regenerate_remote_token,
             configure_remote_firewall,
+            get_cloud_gaming_status,
+            start_cloud_gaming_host,
+            install_sunshine_host,
+            open_sunshine_web_ui,
             get_video_progress_map,
             save_video_progress,
             submit_feedback,
